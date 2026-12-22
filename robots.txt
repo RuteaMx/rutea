@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+# Reemplaza rutea.pages.dev por tu dominio real de Cloudflare Pages
+Sitemap: https://rutea.pages.dev/sitemap.xml

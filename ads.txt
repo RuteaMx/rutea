@@ -1,0 +1,4 @@
+# ads.txt de Rutea
+# Cuando AdSense te apruebe, reemplaza la línea comentada con tu ID real de editor.
+# Ejemplo del formato (NO uses este ID de ejemplo):
+# google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0

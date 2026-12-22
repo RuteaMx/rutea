@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rutea · Planea tu viaje. Vive tu camino. | Calcula ruta, gasolina y presupuesto en México</title>
+<meta name="description" content="Rutea planea tu viaje por carretera en México en tiempo real: ruta con mapa, gasolina y casetas, presupuesto dividido entre amigos, lugares para visitar e itinerario por día. Gratis y sin registro.">
+<meta name="robots" content="index,follow">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Rutea · Planea tu viaje. Vive tu camino.">
+<meta property="og:description" content="Calcula tu ruta por México: gasolina, casetas, cuánto debería llevar cada quien, lugares para visitar e itinerario por día. En tiempo real y gratis.">
+<meta property="og:locale" content="es_MX">
+<meta name="theme-color" content="#5100FF">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23002FFF'/%3E%3Cstop offset='.55' stop-color='%235100FF'/%3E%3Cstop offset='1' stop-color='%23D000FF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Ctext x='32' y='44' font-size='34' font-family='Arial' font-weight='900' fill='white' text-anchor='middle'%3ER%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- Pantalla de carga aprobada: carro cuadrado subiendo curvas a la isla con palmera, detalles 3D -->
+<div id="loader" role="status" aria-label="Cargando Rutea">
+  <div class="load-brand">Rutea</div>
+  <p class="load-slogan">Planea tu viaje. Vive tu camino.</p>
+  <svg viewBox="0 0 340 212" width="100%" aria-hidden="true">
+    <defs>
+      <path id="rA" d="M26 188 C88 142, 58 120, 116 100 C174 80, 148 60, 203 47 C236 39, 260 35, 290 30"/>
+      <linearGradient id="hillG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7B3DFF"/><stop offset="1" stop-color="#3D0FB8"/></linearGradient>
+      <linearGradient id="roadG" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#241457"/><stop offset="1" stop-color="#120A33"/></linearGradient>
+    </defs>
+    <g class="sun"><circle class="glow" cx="308" cy="24" r="22" fill="#FFE45C"/><circle cx="308" cy="24" r="12" fill="#FFE45C"/></g>
+    <g class="cloud1" opacity=".9"><ellipse cx="66" cy="30" rx="27" ry="9" fill="#fff"/><ellipse cx="90" cy="25" rx="18" ry="8" fill="#fff"/></g>
+    <g class="cloud2" opacity=".55"><ellipse cx="185" cy="16" rx="21" ry="7" fill="#fff"/></g>
+    <g class="bird" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round"><path d="M120 30 q4 -4 8 0 q4 -4 8 0"/><path d="M142 38 q3 -3 6 0 q3 -3 6 0"/></g>
+    <g class="hillb"><path d="M0 150 C60 105, 120 128, 180 100 C240 74, 300 92, 340 70 L340 212 L0 212 Z" fill="url(#hillG)" opacity=".55"/></g>
+    <path d="M0 186 C70 150, 140 166, 210 140 C270 118, 315 130, 340 118 L340 212 L0 212 Z" fill="#2A0E7A" opacity=".8"/>
+    <path d="M26 188 C88 142, 58 120, 116 100 C174 80, 148 60, 203 47 C236 39, 260 35, 290 30" fill="none" stroke="rgba(0,0,0,.35)" stroke-width="21" stroke-linecap="round" transform="translate(0,4)"/>
+    <path d="M26 188 C88 142, 58 120, 116 100 C174 80, 148 60, 203 47 C236 39, 260 35, 290 30" fill="none" stroke="url(#roadG)" stroke-width="17" stroke-linecap="round"/>
+    <path class="dash" d="M26 188 C88 142, 58 120, 116 100 C174 80, 148 60, 203 47 C236 39, 260 35, 290 30" fill="none" stroke="#fff" stroke-width="2.4"/>
+    <g class="grow"><ellipse cx="300" cy="40" rx="36" ry="10" fill="#E8B45A"/><ellipse cx="300" cy="36" rx="30" ry="8" fill="#FFE9B0"/>
+      <g class="palm"><path d="M300 35 C298 22, 302 13, 306 7" stroke="#7A4A21" stroke-width="4.5" fill="none" stroke-linecap="round"/><path d="M306 7 C296 1, 287 3, 282 8 M306 7 C306 -2, 312 -5, 319 -4 M306 7 C314 2, 323 4, 327 9 M306 7 C300 0, 293 -1, 288 1" stroke="#1FA85C" stroke-width="3.6" fill="none" stroke-linecap="round"/><circle cx="303" cy="10" r="3.2" fill="#7A4A21"/><circle cx="310" cy="10" r="3.2" fill="#7A4A21"/></g>
+      <g class="sign"><rect x="258" y="52" width="72" height="20" rx="5" fill="#fff"/><text x="294" y="66" font-size="10.5" font-weight="bold" fill="#5100FF" text-anchor="middle">Tu destino</text><rect x="291" y="72" width="5" height="18" fill="#fff"/></g>
+    </g>
+    <g>
+      <ellipse cx="0" cy="7" rx="17" ry="3.4" fill="rgba(0,0,0,.4)"/>
+      <path d="M15 -6 L34 -2 L34 3 L15 2 Z" fill="#FFE45C" opacity=".55"/>
+      <rect x="-15" y="-14" width="30" height="16" rx="3" fill="#F4F0FF"/>
+      <path d="M-15 -14 L-11 -19 L19 -19 L15 -14 Z" fill="#FFFFFF"/>
+      <rect x="-9" y="-22" width="18" height="9" rx="2.5" fill="#FFFFFF"/>
+      <rect x="-7" y="-20" width="6" height="5.5" rx="1" fill="#5100FF"/><rect x="1" y="-20" width="6" height="5.5" rx="1" fill="#7B3DFF"/>
+      <rect x="-15" y="-5" width="30" height="3" fill="#D000FF"/>
+      <circle cx="14" cy="-9" r="2" fill="#FFE45C"/>
+      <g class="wheel"><circle cx="-8" cy="3" r="4.6" fill="#120A33"/><circle cx="-8" cy="3" r="2" fill="#fff"/><path d="M-8 .8 V5.2 M-10.2 3 H-5.8" stroke="#5100FF" stroke-width="1"/></g>
+      <g class="wheel"><circle cx="9" cy="3" r="4.6" fill="#120A33"/><circle cx="9" cy="3" r="2" fill="#fff"/><path d="M9 .8 V5.2 M6.8 3 H11.2" stroke="#5100FF" stroke-width="1"/></g>
+      <animateMotion dur="2.8s" repeatCount="indefinite" rotate="auto"><mpath href="#rA"/></animateMotion>
+    </g>
+    <circle cx="26" cy="188" r="5" fill="#fff"/><text x="12" y="207" font-size="9" fill="#fff" opacity=".9">Salida</text>
+  </svg>
+  <div class="barwrap"><div class="bar" id="loadBar"></div></div>
+  <div class="load-txt">Cargando tu ruta · <span id="loadPct">0%</span></div>
+  <p class="load-skip">Toca para saltar</p>
+</div>
+
+<header class="topbar">
+  <div class="logo">R</div>
+  <div>
+    <h1>Rutea</h1>
+    <p>Planea tu viaje. Vive tu camino.</p>
+  </div>
+  <button class="btn ghost" id="btnNewTop" type="button">Nuevo viaje</button>
+</header>
+
+<div id="banner" class="banner" hidden></div>
+
+<main id="view" aria-live="polite"></main>
+
+<section id="printArea" aria-hidden="true"></section>
+
+<footer class="foot">
+  <p><strong>Cómo funciona:</strong> elige de dónde a dónde vas, Rutea calcula la ruta real por carretera, la gasolina según tu auto, las casetas, y divide el presupuesto entre todos para decirte cuánto debería llevar cada quien. Después arma tu itinerario por día con los lugares que elijas.</p>
+  <p><strong>¿Cómo se calcula la gasolina?</strong> Litros = kilómetros totales ÷ rendimiento de tu auto (km/L); costo = litros × precio del litro. Los pasajeros dividen el costo, no lo multiplican; el aire acondicionado sí gasta cerca de 10% más.</p>
+  <p>Datos en vivo: lugares y mapa © OpenStreetMap · rutas OSRM · clima Open-Meteo · descripciones Wikipedia. Costos de lugares y casetas son aproximados y editables: confírmalos antes de salir.</p>
+  <p><a href="acerca-de.html">Acerca de Rutea</a> · <a href="privacidad.html">Política de privacidad</a></p>
+</footer>
+
+<nav class="tabbar" id="tabbar" aria-label="Secciones de Rutea"></nav>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

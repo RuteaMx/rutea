@@ -1,5 +1,5 @@
 User-agent: *
 Allow: /
 
-# Reemplaza rutea.pages.dev por tu dominio real de Cloudflare Pages
-Sitemap: https://rutea.pages.dev/sitemap.xml
+# Reemplaza rutea.contacto-rutea-mx.workers.dev por tu dominio real
+Sitemap: https://rutea.contacto-rutea-mx.workers.dev/sitemap.xml

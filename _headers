@@ -4,10 +4,5 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: geolocation=(self), camera=(), microphone=(), payment=()
   X-Frame-Options: DENY
-  Cache-Control: public, max-age=3600
+  Cache-Control: public, max-age=0, must-revalidate
 
-/app.js
-  Cache-Control: public, max-age=86400
-
-/styles.css
-  Cache-Control: public, max-age=86400

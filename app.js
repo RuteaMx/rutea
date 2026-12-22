@@ -1,6 +1,6 @@
 /* Rutea · Planea tu viaje. Vive tu camino.
    Versión pública client-side: el navegador consulta APIs públicas en vivo.
-   Fuentes: Nominatim y Overpass (OpenStreetMap), OSRM, Open-Meteo, Wikipedia. */
+   Fuentes: Nominatim y Overpass (OpenStreetMap), OSRM, Open-Meteo, Wikipedia, Wikimedia Commons y Openverse. */
 "use strict";
 
 /* ============ Cálculos puros (probados con node) ============ */
@@ -356,9 +356,8 @@ function viewViaje(){
       <span>Gasolina estimada</span><b>${money(b.gasolina)} (${b.litros.toFixed(1)} L)</b>
       <span>Cada quien debería llevar</span><b>${money(b.llevar)}</b>
     </div>
-    ${S.rutaAlts && S.rutaAlts.length > 1 ? `<p class="mut" style="margin:8px 0 4px"><strong>Elige tu camino:</strong> hay ruta por cuota y por libre. El presupuesto se recalcula con la que elijas.</p>
-    <div class="opts">${S.rutaAlts.map((a,i) => `<button type="button" class="opt ${S.rutaSel===i?"sel":""}" data-rutaalt="${i}">${S.rutaSel===i?"✓ ":""}${a.casetas ? "Por cuota (" + a.casetas + " caseta(s), " + money(a.totalIda) + " aprox.)" : "Por libre (sin casetas)"} · ${a.km.toFixed(0)} km · ${fmtMin(a.mins)}</button>`).join("")}</div>` : ""}
-    ${!S.casetasRuta.length && !S.rutaEstimada ? `<p class="mut">🛣️ <strong>Ruta por libre: sin casetas</strong> en el camino calculado. Si prefieres autopista de cuota, ábrela en Google Maps y compara; y si sabes que esta ruta sí cobra, escribe el total de ida en la tarjeta de casetas.</p>` : ""}
+    ${routeAltsHtml()}
+    ${!S.casetasRuta.length && !S.rutaEstimada ? `<p class="mut">🛣️ <strong>Ruta por libre: sin casetas</strong> en el camino elegido. Si sabes que esta ruta sí cobra, escribe el total de ida en la tarjeta de casetas.</p>` : ""}
     ${cargandoLugares ? `<p class="mut"><span class="spin"></span>Buscando lugares y hoteles para darte un cálculo más preciso… tu ruta y casetas ya están listas.</p>` : ""}
     ${S.rutaEstimada ? `<p class="mut">Ruta estimada por distancia; en cuanto haya buena conexión se afina con la carretera real.</p>` : `<p class="mut">Ruta calculada sobre la carretera real, en vivo.</p>`}
     <div class="map-tools">
@@ -495,16 +494,106 @@ function applyRouteChoice(i, prevMontos){
   S.casetasRuta = finalizeTolls([], prevMontos || {}, a.geometry);
   applyTollSum();
 }
+/* Rutas alternativas reales: solo las que devuelve el servicio de rutas,
+   sin inventar caminos. Cada una se nombra según sus propios datos. */
+function mainRoads(route){
+  const agg = {};
+  (route.legs || []).forEach(l => (l.steps || []).forEach(st => {
+    const k = (st.ref || st.name || "").trim();
+    if (k) agg[k] = (agg[k] || 0) + (st.distance || 0) / 1000;
+  }));
+  return Object.entries(agg).filter(([, km]) => km >= 4)
+    .sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => k);
+}
+function dedupeRouteAlts(alts){
+  const out = [];
+  alts.forEach(a => {
+    const dup = out.some(b =>
+      Math.abs(a.km - b.km) <= Math.max(2, b.km * 0.015) &&
+      Math.abs(a.mins - b.mins) <= 4 &&
+      a.casetas === b.casetas &&
+      Math.abs(a.totalIda - b.totalIda) <= 10);
+    if (!dup) out.push(a);
+  });
+  return out.slice(0, 3);
+}
+function routeAltTags(a){
+  const alts = S.rutaAlts || [];
+  const tags = [];
+  if (alts.length > 1){
+    if (a.mins === Math.min(...alts.map(x => x.mins))) tags.push("La más rápida");
+    if (a.km === Math.min(...alts.map(x => x.km))) tags.push("Más corta");
+    const minT = Math.min(...alts.map(x => x.totalIda));
+    if (a.totalIda === minT && alts.some(x => x.totalIda > minT)) tags.push("Menos casetas");
+  }
+  tags.push(a.casetas ? "Por cuota" : "Por libre");
+  return tags;
+}
+function routeAltsHtml(){
+  if (!S.ruta || S.rutaEstimada) return "";
+  const alts = S.rutaAlts || [];
+  if (alts.length <= 1)
+    return `<p class="mut" style="margin:8px 0 4px">🛣️ Esta es la ruta disponible para tu viaje.</p>`;
+  const cards = alts.map((a, i) => {
+    const tags = routeAltTags(a);
+    const sel = S.rutaSel === i;
+    return `<button type="button" class="route-alt ${sel ? "sel" : ""}" data-rutaalt="${i}" aria-pressed="${sel}">
+      <span class="route-alt-title">${sel ? "✓ " : ""}${esc(tags[0])}${sel ? " · elegida" : ""}</span>
+      <span class="route-alt-tags">${tags.slice(1).map(t => `<span class="chip">${esc(t)}</span>`).join("")}</span>
+      <span class="route-alt-data">${a.km.toFixed(0)} km · ${fmtMin(a.mins)} aprox. · llegas ${fmtHora(parseHora(S.salidaHora || "07:00") + a.mins)}</span>
+      <span class="route-alt-data">${a.casetas ? a.casetas + " caseta(s) · " + money(a.totalIda) + " aprox. de ida" : "Sin casetas"}</span>
+      ${a.carreteras && a.carreteras.length ? `<span class="route-alt-roads">Por ${esc(a.carreteras.join(" · "))}</span>` : ""}
+    </button>`;
+  }).join("");
+  return `<p class="mut" style="margin:10px 0 6px"><strong>Elige tu camino:</strong> estas son las rutas disponibles. Al cambiar, se recalculan mapa, casetas, gasolina, presupuesto y tu hora de llegada.</p>
+  <div class="route-alts">${cards}</div>`;
+}
 function chooseRoute(i){
   if (!S.rutaAlts[i] || i === S.rutaSel) return;
   const prev = prevTollMontos();
   applyRouteChoice(i, prev);
+  S.itinerario = null;
+  // Las marcas de lugares y la llegada se recalculan solas con la nueva ruta;
+  // los lugares del destino no se vuelven a cargar, solo se ajustan escalas.
+  S.lugares.forEach(p => { if (p.esEscala) p.desvioKm = Math.round(distToRouteKm(p) * 10) / 10; });
   save();
-  banner(S.casetasRuta.length
-    ? "Ruta por cuota: " + S.casetasRuta.length + " caseta(s), " + money(S.casetasIda) + " aprox. de ida. Presupuesto recalculado."
-    : "Ruta por libre: sin casetas. Presupuesto recalculado.", "ok");
+  const a = S.rutaAlts[i];
+  banner("Ruta elegida: " + routeAltTags(a)[0] + " · " + a.km.toFixed(0) + " km · " +
+    (S.casetasRuta.length ? S.casetasRuta.length + " caseta(s), " + money(S.casetasIda) + " aprox. de ida" : "sin casetas") +
+    ". Presupuesto y llegada recalculados.", "ok");
   render();
-  loadPlacesLive();
+  refreshEscalas();
+  enrichTollLocations(S.casetasRuta);
+}
+async function refreshEscalas(){
+  // Solo escalas y gasolineras del camino nuevo; el destino queda como está.
+  if (!S.ruta || !S.ruta.geometry || !S.destino) return;
+  const parts = [];
+  sampleRoutePoints(S.ruta.geometry, 40).slice(0, 6).forEach(pt => {
+    const a = "(around:5000," + pt.lat + "," + pt.lon + ")";
+    parts.push(`node["amenity"="fuel"]${a};`);
+    parts.push(`node["tourism"~"attraction|museum|viewpoint"]${a};`);
+    parts.push(`node["natural"~"beach|waterfall|hot_spring"]${a};`);
+  });
+  if (!parts.length) return;
+  try {
+    const elements = await overpassRaw("[out:json][timeout:25];(" + parts.join("") + ");out center tags 120;");
+    const fuels = [], escalas = [];
+    elements.forEach(p => {
+      const t = p.tags || {};
+      if (t.amenity === "fuel"){ fuels.push({ nombre: p.nombre || "Gasolinera", lat: p.lat, lon: p.lon }); return; }
+      if (!p.nombre || haversineKm(S.destino, p) <= 12) return;
+      const c = classifyPlace(p);
+      c.esEscala = true; c.desvioKm = Math.round(distToRouteKm(p) * 10) / 10;
+      escalas.push(c);
+    });
+    const destinoLugares = S.lugares.filter(p => !p.esEscala);
+    const ids = new Set(destinoLugares.map(p => p.id));
+    S.lugares = sortPlaces(destinoLugares.concat(escalas.filter(p => !ids.has(p.id))));
+    if (fuels.length) S.gasolineras = fuels.slice(0, 20);
+    save(); render();
+    enrichPlacePhotos();
+  } catch(e){ /* se quedan las escalas anteriores con su desvío recalculado */ }
 }
 async function planRoute(){
   if (!S.origen || !S.destino) return;
@@ -516,17 +605,16 @@ async function planRoute(){
   const prev = prevTollMontos();
   try {
     const alt = stops.length ? "" : "&alternatives=3";
-    const r = await fetchJSON("https://router.project-osrm.org/route/v1/driving/" + coords + "?overview=full&geometries=geojson" + alt);
+    const r = await fetchJSON("https://router.project-osrm.org/route/v1/driving/" + coords + "?overview=full&geometries=geojson&steps=true" + alt);
     if (!r.routes || !r.routes.length) throw new Error("sin ruta");
     setRouteStage("Buscando las casetas de tu carretera…", 55);
-    S.rutaAlts = r.routes.slice(0, 3).map(route => {
+    S.rutaAlts = dedupeRouteAlts(r.routes.slice(0, 3).map(route => {
       const geometry = route.geometry.coordinates.map(c => [c[1], c[0]]);
       const tolls = finalizeTolls([], {}, geometry);
       return { km: route.distance / 1000, mins: route.duration / 60, geometry,
+               carreteras: mainRoads(route),
                casetas: tolls.length, totalIda: tolls.reduce((a,c) => a + tollEffective(c), 0) };
-    });
-    // Solo vale la pena ofrecer selector si las opciones difieren en casetas
-    if (!(S.rutaAlts.some(a => a.casetas > 0) && S.rutaAlts.some(a => a.casetas === 0))) S.rutaAlts = S.rutaAlts.slice(0, 1);
+    }));
     S.rutaEstimada = false;
     applyRouteChoice(0, prev);
   } catch(e){
@@ -542,7 +630,7 @@ async function planRoute(){
   setTimeout(() => {
     hideRouteLoader();
     if (S.ruta && !S.rutaEstimada)
-      banner("Ruta lista: " + S.ruta.km.toFixed(0) + " km" + (S.casetasRuta.length ? ", " + S.casetasRuta.length + " caseta(s) (" + money(S.casetasIda) + " aprox. de ida)" : ", por libre sin casetas") + ". Buscando lugares y hoteles para darte un cálculo más preciso…", "ok");
+      banner("Ruta lista: " + S.ruta.km.toFixed(0) + " km" + (S.casetasRuta.length ? ", " + S.casetasRuta.length + " caseta(s) (" + money(S.casetasIda) + " aprox. de ida)" : ", por libre sin casetas") + (S.rutaAlts.length > 1 ? ". Hay " + S.rutaAlts.length + " rutas disponibles: elige tu camino en Viaje o en el Mapa." : "") + " Buscando lugares y hoteles para darte un cálculo más preciso…", "ok");
   }, espera);
   loadPlacesLive();
   googleTolls();
@@ -797,6 +885,7 @@ async function loadPlacesLive(){
     cargandoLugares = false;
     render();
     enrichTollLocations(S.casetasRuta);
+    enrichPlacePhotos();
     enrichWikipedia();
     enrichHotelPhotos();
   } catch(e){
@@ -1052,10 +1141,9 @@ async function enrichWikipedia(){
     await new Promise(res => setTimeout(res, 250));
   }
   save(); if (S.tab === "mapa" && !detailId) render();
-  enrichPlacePhotos();
 }
 
-/* ===== Fotos e información de lugares (Wikipedia → Commons → degradado) ===== */
+/* ===== Fotos reales de lugares y hoteles (sin degradado) ===== */
 function placeEmoji(p){
   const t = p.tipo || p.cat || "";
   if (t === "playa") return "🏖️";
@@ -1069,31 +1157,141 @@ function placeEmoji(p){
   return "📍";
 }
 function placeThumb(p){
-  if (p.foto) return `<img class="place-thumb" src="${esc(p.foto)}" alt="" loading="lazy" data-emoji="${placeEmoji(p)}">`;
-  return `<span class="place-thumb grad" aria-hidden="true">${placeEmoji(p)}</span>`;
+  // Sin foto real no hay caja de imagen: la tarjeta queda limpia, sin degradado.
+  if (p.foto) return `<img class="place-thumb" src="${esc(p.foto)}" alt="" loading="lazy">`;
+  return "";
 }
-const FOTOS_LS = "rutea-fotos-v1";
+const FOTOS_LS = "rutea-fotos-v2";
 function fotoCache(){ try { return JSON.parse(localStorage.getItem(FOTOS_LS) || "{}"); } catch(e){ return {}; } }
-function fotoKey(p){ return p.lat.toFixed(3) + "|" + p.lon.toFixed(3); }
-async function commonsPhotos(p, radius, limit){
-  const url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=geosearch"
-    + "&ggscoord=" + p.lat + "|" + p.lon + "&ggsradius=" + radius + "&ggslimit=" + (limit || 20)
-    + "&ggsnamespace=6&prop=imageinfo|coordinates&iiprop=url|mime&iiurlwidth=800";
-  const j = await fetchJSON(url, {}, 0);
-  const pages = Object.values((j.query && j.query.pages) || {});
-  const words = normName(p.nombre).split(" ").filter(w => w.length > 3);
+function fotoKey(p){ return normName(p.nombre) + "|" + Number(p.lat).toFixed(3) + "|" + Number(p.lon).toFixed(3); }
+const FOTO_GENERICAS = /^(zona|arqueologica|arqueologico|hotel|hostel|museo|parque|iglesia|templo|capilla|cerro|playa|mercado|restaurante|plaza|mayor|principal|centro|jardin|jardines|calle|avenida|san|santa|santo|el|la|los|las|de|del|y|en)$/;
+function palabrasFoto(nombre){
+  return normName(nombre).split(" ").filter(w => w.length > 3 && !FOTO_GENERICAS.test(w));
+}
+function fotoTituloMalo(title){
+  return /\b(map|mapa|logo|escudo|bandera|flag|diagram|diagrama|coat of arms|locator|ubicacion)\b/.test(title);
+}
+function commonsScored(pages, p){
+  const words = palabrasFoto(p.nombre);
   const scored = pages.map(pg => {
     const ii = pg.imageinfo && pg.imageinfo[0];
     if (!ii || !ii.thumburl || !/^image\/(jpeg|png)$/.test(ii.mime || "")) return null;
     const title = normName(String(pg.title || "").replace(/^File:/i, ""));
-    if (/\b(map|mapa|logo|escudo|bandera|flag|diagram|diagrama|coat of arms)\b/.test(title)) return null;
+    if (fotoTituloMalo(title)) return null;
     const co = pg.coordinates && pg.coordinates[0];
     const dist = co ? haversineKm(p, { lat: co.lat, lon: co.lon }) : 9;
     const match = words.filter(w => title.includes(w)).length;
-    return { url: ii.thumburl, dist, score: match * 10 - dist };
+    const locWords = (typeof S !== "undefined" && S.destino) ? palabrasFoto(S.destino.nombre) : [];
+    const locMatch = locWords.some(w => title.includes(w)) ? 1 : 0;
+    return { url: ii.thumburl, dist, match, score: match * 10 + locMatch * 5 - dist };
   }).filter(Boolean).sort((a,b) => b.score - a.score);
   const seen = new Set();
-  return scored.filter(x => { if (seen.has(x.url)) return false; seen.add(x.url); return true; }).slice(0, 6).map(x => x.url);
+  const uniq = scored.filter(x => { if (seen.has(x.url)) return false; seen.add(x.url); return true; });
+  return { urls: uniq.slice(0, 6).map(x => x.url), exact: uniq.some(x => x.match > 0) };
+}
+async function commonsGeo(p, radius, limit){
+  const url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=geosearch"
+    + "&ggscoord=" + p.lat + "|" + p.lon + "&ggsradius=" + radius + "&ggslimit=" + (limit || 20)
+    + "&ggsnamespace=6&prop=imageinfo|coordinates&iiprop=url|mime&iiurlwidth=800";
+  const j = await fetchJSON(url, {}, 0);
+  return commonsScored(Object.values((j.query && j.query.pages) || {}), p);
+}
+async function commonsPhotos(p, radius, limit){
+  return (await commonsGeo(p, radius, limit)).urls;
+}
+async function commonsTextPhotos(p, localidad){
+  // Búsqueda por texto nombre+localidad, validada: el título debe compartir
+  // palabras significativas del nombre y (localidad en el título, coordenadas
+  // cercanas o coincidencia fuerte), para no traer otro lugar homónimo.
+  const words = palabrasFoto(p.nombre);
+  const locWords = palabrasFoto(localidad || "");
+  const queries = [];
+  if (localidad) queries.push(p.nombre + " " + localidad);
+  if (words.length) queries.push(p.nombre);
+  for (const q of [...new Set(queries)]){
+    const url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search"
+      + "&gsrsearch=" + encodeURIComponent(q + " filetype:bitmap") + "&gsrnamespace=6&gsrlimit=12"
+      + "&prop=imageinfo|coordinates&iiprop=url|mime&iiurlwidth=800";
+    const j = await fetchJSON(url, {}, 0);
+    const pages = Object.values((j.query && j.query.pages) || {}).filter(pg => {
+      const title = normName(String(pg.title || "").replace(/^File:/i, ""));
+      if (fotoTituloMalo(title)) return false;
+      const match = words.filter(w => title.includes(w)).length;
+      const locMatch = locWords.some(w => title.includes(w));
+      const co = pg.coordinates && pg.coordinates[0];
+      const cerca = co ? haversineKm(p, { lat: co.lat, lon: co.lon }) <= 20 : false;
+      if (!words.length) return locMatch && cerca;
+      if (!match) return false;
+      return locMatch || cerca || match >= 2;
+    });
+    const r = commonsScored(pages, p);
+    if (r.urls.length) return r.urls;
+    await new Promise(res => setTimeout(res, 250));
+  }
+  return [];
+}
+let openverseUsos = 0;
+async function openversePhotos(p, localidad){
+  // Último recurso de texto: fotos con licencia libre. Anónimo tiene límite
+  // diario bajo, así que se usa poco (máx. 8 por carga) y solo sin foto previa.
+  if (openverseUsos >= 8) return [];
+  const words = palabrasFoto(p.nombre);
+  const locWords = palabrasFoto(localidad || "");
+  if (!words.length && !locWords.length) return [];
+  openverseUsos++;
+  const q = (p.nombre + " " + (localidad || "") + " Mexico").trim();
+  const url = "https://api.openverse.org/v1/images/?q=" + encodeURIComponent(q)
+    + "&page_size=10&license_type=commercial,modification"
+    + "&fields=id,title,url,thumbnail,license,foreign_landing_url,tags";
+  let j;
+  try { j = await fetchJSON(url, {}, 0); }
+  catch(e){ openverseUsos = 8; return []; }
+  const urls = [];
+  for (const x of (j.results || [])){
+    const texto = normName((x.title || "") + " " + ((x.tags || []).map(t => t.name || t).join(" ")));
+    if (fotoTituloMalo(texto)) continue;
+    const match = words.filter(w => texto.includes(w)).length;
+    const locMatch = locWords.some(w => texto.includes(w));
+    if (words.length && !match) continue;
+    if (!locMatch && match < 2) continue;
+    if (!/\.(jpe?g|png)(\?|$)/i.test(x.url || "")) continue;
+    if (x.thumbnail) urls.push(x.thumbnail);
+    if (urls.length >= 6) break;
+  }
+  return urls;
+}
+let fotoLocalidadCache = null;
+async function fotoLocalidad(){
+  // Foto de la localidad destino como «alrededores» cuando el punto exacto
+  // no tiene foto libre cercana (pueblos chicos sin cobertura por coordenada).
+  if (fotoLocalidadCache !== null) return fotoLocalidadCache;
+  fotoLocalidadCache = "";
+  try {
+    if (S.destino){
+      const sum = await wikiSummaryByName(S.destino.nombre, "");
+      if (sum && sum.thumbnail && sum.thumbnail.source) fotoLocalidadCache = sum.thumbnail.source;
+    }
+  } catch(e){}
+  return fotoLocalidadCache;
+}
+async function buscarFotos(p, localidad){
+  // Cadena de cobertura máxima, foto real siempre:
+  // coordenadas 700 m → texto nombre+localidad → 2 km → Openverse → 5 km → localidad.
+  let geo = { urls: [], exact: false };
+  try { geo = await commonsGeo(p, 700, 20); } catch(e){}
+  if (geo.urls.length && geo.exact) return geo.urls;
+  let texto = [];
+  try { texto = await commonsTextPhotos(p, localidad); } catch(e){}
+  if (texto.length) return [...new Set([...texto, ...geo.urls])].slice(0, 6);
+  if (geo.urls.length) return geo.urls;
+  try { const g2 = await commonsGeo(p, 2000, 20); if (g2.urls.length) return g2.urls; } catch(e){}
+  try { const ov = await openversePhotos(p, localidad); if (ov.length) return ov; } catch(e){}
+  try { const g5 = await commonsGeo(p, 5000, 20); if (g5.urls.length) return g5.urls; } catch(e){}
+  if (S.destino && haversineKm(S.destino, p) <= 15){
+    const loc = await fotoLocalidad();
+    if (loc) return [loc];
+  }
+  return [];
 }
 let fotosEnCurso = false;
 async function enrichPlacePhotos(){
@@ -1102,22 +1300,24 @@ async function enrichPlacePhotos(){
   try {
     const cache = fotoCache();
     let changed = 0;
-    for (const p of S.lugares.slice(0, 36)){
+    for (const p of S.lugares){
       if (p.foto && p.fotos && p.fotos.length) continue;
       const hit = cache[fotoKey(p)];
-      if (hit){ if (!p.foto && hit.foto){ p.foto = hit.foto; p.fotoFuente = hit.fuente; } if (!p.fotos) p.fotos = hit.fotos; continue; }
+      if (hit && hit.foto){ if (!p.foto){ p.foto = hit.foto; p.fotoFuente = hit.fuente; } if (!p.fotos || !p.fotos.length) p.fotos = hit.fotos; continue; }
+      if (hit && hit.sinFoto && Date.now() - hit.ts < 7 * 86400000) continue;
       try {
-        let fotos = await commonsPhotos(p, 700, 20);
-        if (!fotos.length) fotos = await commonsPhotos(p, 2000, 20);
+        const fotos = await buscarFotos(p, S.destino ? S.destino.nombre : "");
         if (fotos.length){
           if (!p.foto){ p.foto = fotos[0]; p.fotoFuente = "Fotos del lugar y alrededores"; }
           p.fotos = [...new Set([...(p.fotos || []), ...fotos])].slice(0, 6);
-          cache[fotoKey(p)] = { foto: p.foto, fotos: p.fotos, fuente: p.fotoFuente };
+          cache[fotoKey(p)] = { foto: p.foto, fotos: p.fotos, fuente: p.fotoFuente, ts: Date.now() };
           changed++;
+        } else {
+          cache[fotoKey(p)] = { sinFoto: true, ts: Date.now() };
         }
-      } catch(e){ /* sin foto: queda el degradado con emoji */ }
-      if (changed && changed % 6 === 0){ save(); if (S.tab === "mapa" && !detailId) render(); }
-      await new Promise(res => setTimeout(res, 300));
+      } catch(e){ /* sin foto real: tarjeta limpia, sin caja de imagen */ }
+      if (changed && changed % 2 === 0){ save(); if (S.tab === "mapa" && !detailId) render(); }
+      await new Promise(res => setTimeout(res, 250));
     }
     try { localStorage.setItem(FOTOS_LS, JSON.stringify(cache)); } catch(e){}
     save(); if (S.tab === "mapa" && !detailId) render();
@@ -1166,19 +1366,10 @@ function queEncontrar(p){
   descUsadas.add(texto);
   return { texto, fuente: "" };
 }
-/* Respaldo de imágenes sin handlers inline (la CSP los bloquea):
-   si una foto no carga, cae al degradado con emoji sin icono roto ni alt. */
+/* Si una foto no carga se quita la imagen: nunca icono roto ni degradado. */
 if (typeof document !== "undefined") document.addEventListener("error", e => {
   const img = e.target;
-  if (!img || img.tagName !== "IMG") return;
-  if (img.dataset.gallery){ img.remove(); return; }
-  if (img.classList.contains("place-thumb")){
-    const span = document.createElement("span");
-    span.className = img.className + " grad";
-    span.setAttribute("aria-hidden", "true");
-    span.textContent = img.dataset.emoji || "📍";
-    img.replaceWith(span);
-  }
+  if (img && img.tagName === "IMG" && (img.dataset.gallery || img.classList.contains("place-thumb"))) img.remove();
 }, true);
 let detailId = null;
 function openPlaceDetail(id){
@@ -1187,7 +1378,7 @@ function openPlaceDetail(id){
   renderPlaceDetail();
   const p = S.lugares.find(x => x.id === id);
   if (p && (!p.fotos || p.fotos.length < 2)){
-    commonsPhotos(p, 2000, 20).then(fotos => {
+    buscarFotos(p, S.destino ? S.destino.nombre : "").then(fotos => {
       if (fotos.length){ p.fotos = [...new Set([...(p.fotos || []), ...fotos])].slice(0, 6); if (!p.foto){ p.foto = fotos[0]; p.fotoFuente = "Fotos del lugar y alrededores"; } save(); }
       if (detailId === id) renderPlaceDetail();
     }).catch(() => {});
@@ -1216,7 +1407,7 @@ function renderPlaceDetail(){
       <button class="modal-x" type="button" data-close-detail="1" aria-label="Cerrar">✕</button>
       ${fotos.length ? `<div class="gallery">${fotos.map((f,i) => `<img src="${esc(f)}" alt="" loading="${i ? "lazy" : "eager"}" data-gallery="1">`).join("")}</div>
       <p class="mut" style="margin:6px 0 0">Vista previa · ${esc(p.fotoFuente || "Fotos del lugar y alrededores")} · desliza para ver más fotos.</p>`
-      : `<div class="gallery-grad">${placeEmoji(p)}</div><p class="mut" style="margin:6px 0 0">Aún no hay foto libre de este lugar; así se ve su categoría.</p>`}
+      : ""}
       <h3 style="margin:10px 0 4px;font-size:20px">${esc(p.nombre)}</h3>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <span class="chip">${placeEmoji(p)} ${esc(p.cat)}</span>
@@ -1293,6 +1484,7 @@ function viewMapa(){
       <span>Gasolineras en ruta</span><b>${S.gasolineras.length}</b>
       <span>Cada quien lleva</span><b>${money(b.llevar)}</b>
     </div>
+    ${routeAltsHtml()}
     <p class="mut">Ruta y lugares en vivo${S.lugaresFuente ? " · " + esc(S.lugaresFuente) : ""}. El tráfico en vivo se abre en Google Maps/Waze con tu ruta y escalas.</p>
     ${S.casetasRuta.length ? `<p class="mut">Casetas en tu ruta, en orden, con costo aproximado calculado por Rutea: ${S.casetasRuta.map(c => esc(c.nombre) + " (≈" + money(tollEffective(c)) + ")").join(" · ")}. Total de ida aprox. <strong>${money(S.casetasRuta.reduce((a,c) => a + tollEffective(c), 0))}</strong>. Ajusta cualquier precio en <strong>Viaje → Casetas de tu ruta</strong>.</p>` : (S.ruta ? `<p class="mut">No detectamos casetas en esta ruta: puede ser carretera libre. Confírmalo en la <a href="https://app.sct.gob.mx/sibuac_internet/ControllerUI?action=cmdEscogeRuta" target="_blank" rel="noopener">SICT</a>.</p>` : "")}
   </section>
@@ -1347,7 +1539,7 @@ function placeCard(p){
           ${votes.length ? `<span class="chip mg">♥ ${votes.length}</span>` : ""}
         </span>
         ${sugerenciaLugar(p) ? `<span class="chip ok" style="white-space:normal">${esc(sugerenciaLugar(p))}</span>` : ""}
-        <span class="place-more">Ver información · fotos y qué vas a encontrar ›</span>
+        <span class="place-more">Ver información · ${p.foto ? "fotos y " : ""}qué vas a encontrar ›</span>
       </span>
     </button>
     <p style="font-size:13.5px">${esc(descTxt.slice(0, 220))}${descTxt.length > 220 ? "…" : ""}</p>
@@ -1410,6 +1602,7 @@ function togglePlace(id){
 }
 function bindMapa(){
   initMap();
+  document.querySelectorAll("[data-rutaalt]").forEach(b => b.onclick = () => chooseRoute(Number(b.dataset.rutaalt)));
   document.querySelectorAll("[data-cat]").forEach(b => b.onclick = () => { catSel = b.dataset.cat; render(); });
   document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => togglePlace(b.dataset.add));
   document.querySelectorAll("[data-info]").forEach(b => b.onclick = () => openPlaceDetail(b.dataset.info));
@@ -1468,8 +1661,8 @@ function precioHotelDefault(h){
   return Math.round((r[0] + r[1]) / 2 / 10) * 10;
 }
 function hotelThumb(h){
-  if (h && h.foto) return `<img class="place-thumb hotel-thumb" src="${esc(h.foto)}" alt="" loading="lazy" data-emoji="🏨">`;
-  return `<span class="place-thumb hotel-thumb grad" aria-hidden="true">🏨</span>`;
+  if (h && h.foto) return `<img class="place-thumb hotel-thumb" src="${esc(h.foto)}" alt="" loading="lazy">`;
+  return "";
 }
 function hotelContactoHtml(h){
   const info = hotelInfo(h);
@@ -1499,32 +1692,34 @@ async function enrichHotelPhotos(){
   if (hotelFotosEnCurso) return;
   const targets = [];
   if (S.hotel && !S.hotel.foto) targets.push(S.hotel);
-  (S.hotelesCerca || []).slice(0, 12).forEach(h => { if (!h.foto) targets.push(h); });
+  (S.hotelesCerca || []).forEach(h => { if (!h.foto) targets.push(h); });
   if (!targets.length) return;
   hotelFotosEnCurso = true;
   try {
     const cache = fotoCache();
     for (const h of targets){
       const hit = cache[fotoKey(h)];
-      if (hit && hit.foto){ h.foto = hit.foto; h.fotos = hit.fotos; h.fotoFuente = hit.fuente; continue; }
-      try {
-        let fotos = [];
+      if (hit && hit.foto){ h.foto = hit.foto; h.fotos = hit.fotos; h.fotoFuente = hit.fuente; }
+      else if (!(hit && hit.sinFoto && Date.now() - hit.ts < 7 * 86400000)){
         try {
-          const sum = await wikiSummaryByName(h.nombre, S.destino ? S.destino.nombre : "");
-          if (sum && sum.thumbnail && sum.thumbnail.source) fotos = [sum.thumbnail.source];
-          if (sum && sum.originalimage && sum.originalimage.source) fotos.push(sum.originalimage.source);
-        } catch(e){}
-        if (!fotos.length) fotos = await commonsPhotos(h, 700, 20);
-        if (!fotos.length) fotos = await commonsPhotos(h, 2000, 20);
-        if (!fotos.length) fotos = await commonsPhotos(h, 3500, 20);
-        if (fotos.length){
-          h.foto = fotos[0]; h.fotos = fotos;
-          h.fotoFuente = "Fotos del hotel y alrededores";
-          cache[fotoKey(h)] = { foto: h.foto, fotos: h.fotos, fuente: h.fotoFuente };
-        }
-      } catch(e){ /* sin foto libre: degradado con 🏨 */ }
+          let fotos = [];
+          try {
+            const sum = await wikiSummaryByName(h.nombre, S.destino ? S.destino.nombre : "");
+            if (sum && sum.thumbnail && sum.thumbnail.source) fotos = [sum.thumbnail.source];
+            if (sum && sum.originalimage && sum.originalimage.source) fotos.push(sum.originalimage.source);
+          } catch(e){}
+          if (!fotos.length) fotos = await buscarFotos(h, S.destino ? S.destino.nombre : "");
+          if (fotos.length){
+            h.foto = fotos[0]; h.fotos = [...new Set(fotos)].slice(0, 6);
+            h.fotoFuente = "Fotos del hotel y alrededores";
+            cache[fotoKey(h)] = { foto: h.foto, fotos: h.fotos, fuente: h.fotoFuente, ts: Date.now() };
+          } else {
+            cache[fotoKey(h)] = { sinFoto: true, ts: Date.now() };
+          }
+        } catch(e){ /* sin foto real: tarjeta limpia, sin caja de imagen */ }
+      }
       if (h.foto){ save(); if (S.tab === "presupuesto" && !hotelDetailKey) render(); if (hotelDetailKey) renderHotelDetail(); }
-      await new Promise(res => setTimeout(res, 300));
+      await new Promise(res => setTimeout(res, 250));
     }
     try { localStorage.setItem(FOTOS_LS, JSON.stringify(cache)); } catch(e){}
     save();
@@ -1564,7 +1759,7 @@ function openHotelDetail(key){
   renderHotelDetail();
   const h = hotelByKey(hotelDetailKey);
   if (h && (!h.fotos || h.fotos.length < 2)){
-    commonsPhotos(h, 3500, 20).then(fotos => {
+    buscarFotos(h, S.destino ? S.destino.nombre : "").then(fotos => {
       if (fotos.length){
         const real = hotelDetailKey === "elegido" ? S.hotel : (S.hotelesCerca || [])[Number(hotelDetailKey)];
         if (real){ real.fotos = [...new Set([...(real.fotos || []), ...fotos])].slice(0, 6); if (!real.foto){ real.foto = fotos[0]; real.fotoFuente = "Fotos del hotel y alrededores"; } save(); }
@@ -1597,7 +1792,7 @@ function renderHotelDetail(){
       <button class="modal-x" type="button" data-close-hotel="1" aria-label="Cerrar">✕</button>
       ${fotos.length ? `<div class="gallery">${fotos.map((f,i) => `<img src="${esc(f)}" alt="" loading="${i ? "lazy" : "eager"}" data-gallery="1">`).join("")}</div>
       <p class="mut" style="margin:6px 0 0">Vista previa · ${esc(h.fotoFuente || "Fotos del hotel y alrededores")} · desliza para ver más.</p>`
-      : `<div class="gallery-grad">🏨</div><p class="mut" style="margin:6px 0 0">Aún no hay foto libre de este hotel.</p>`}
+      : ""}
       <h3 style="margin:10px 0 4px;font-size:20px">${esc(h.nombre)}</h3>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         ${info.stars ? `<span class="chip mg">${"⭐".repeat(info.stars)} ${info.stars} estrella(s)</span>` : ""}
@@ -1684,7 +1879,7 @@ function hotelCardHtml(){
     <p class="mut">Tu grupo: ${personas} persona(s) → ${cuartos} cuarto(s). El presupuesto usa este hotel con ese desglose; el precio es un aproximado editable: pon el precio real de tu reserva cuando lo tengas, ese manda. <a href="${hotelPreciosUrl(S.hotel)}" target="_blank" rel="noopener">Ver precios reales ↗</a> · <button class="del" type="button" id="btnQuitarHotel">Quitar hotel</button></p>`
     : `<p class="mut">Si ya tienes hotel, búscalo aquí y el hospedaje se calcula con su costo por noche y los cuartos que necesite tu grupo. Si no, elige uno de los recomendados cerca de tu destino o deja el estimado por nivel (${money(hotelCostoDefault())} aprox. por noche).</p>`}
     ${S.hotelesCerca && S.hotelesCerca.length ? `<h3 class="sec" style="margin:14px 0 6px">⭐ Hoteles recomendados cerca de ${esc(S.destino ? S.destino.nombre : "tu destino")}</h3>
-    <p class="mut" style="margin:0 0 6px">Hoteles cerca de tu destino, con foto, contacto y servicios cuando están registrados. El costo por noche es un aproximado editable, no el precio real: toca un hotel para ver su información y precios reales.</p>
+    <p class="mut" style="margin:0 0 6px">Hoteles cerca de tu destino, con contacto y servicios cuando están registrados. El costo por noche es un aproximado editable, no el precio real: toca un hotel para ver su información y precios reales.</p>
     ${S.hotelesCerca.map((h,i) => { const info = hotelInfo(h); return `<div class="row" style="align-items:flex-start">
       <button type="button" class="place-head" data-hotelinfo="${i}" style="flex:1">
         ${hotelThumb(h)}
@@ -2074,10 +2269,105 @@ function fillPrint(){
   ${it.days.map(d => `<h2>Día ${d.dia}</h2><table><tr><th>Hora</th><th>Actividad</th></tr>${d.events.map(e => `<tr><td>${fmtHora(e.t)}</td><td>${esc(e.label)}</td></tr>`).join("")}</table>`).join("")}
   <p>Generado con Rutea. Costos aproximados y editables.</p>`;
 }
+
+/* ============ Pregúntale a Rutea (IA) ============
+   La pregunta y un resumen del viaje calculado van a /api/ia (mismo sitio);
+   la IA responde solo con esos datos. Sin claves en el navegador. */
+let iaRespuesta = "", iaPregunta = "", iaCargando = false;
+function iaContexto(){
+  const b = budget();
+  const L = [];
+  L.push("Origen: " + (S.origen ? S.origen.nombre : "sin elegir"));
+  L.push("Destino: " + (S.destino ? S.destino.nombre : "sin elegir"));
+  if (S.fecha) L.push("Fecha de salida: " + S.fecha);
+  L.push("Días de viaje: " + S.dias + " · Personas: " + peopleList().length + " (" + (S.modo === "solo" ? "solo" : "compartido") + ") · Nivel: " + LEVELS[S.nivel].nombre);
+  if (S.ruta){
+    const a = S.rutaAlts[S.rutaSel];
+    L.push("Ruta elegida: " + (a ? routeAltTags(a).join(", ") : "la disponible") +
+      (a && a.carreteras && a.carreteras.length ? " por " + a.carreteras.join(", ") : "") +
+      " · " + S.ruta.km.toFixed(0) + " km · " + fmtMin(S.ruta.mins) + " de manejo aprox." +
+      (S.idaYVuelta ? " · ida y vuelta" : " · solo ida"));
+    if (S.rutaAlts.length > 1)
+      L.push("Otras rutas disponibles: " + S.rutaAlts.map((x,i) => i === S.rutaSel ? null :
+        routeAltTags(x)[0] + " " + x.km.toFixed(0) + " km, " + fmtMin(x.mins) + ", " +
+        (x.casetas ? x.casetas + " caseta(s) " + money(x.totalIda) + " aprox. ida" : "sin casetas")).filter(Boolean).join("; "));
+    L.push("Hora de salida: " + (S.salidaHora || "07:00") + " · Llegada aprox.: " + fmtHora(llegadaMins()));
+  } else L.push("Ruta: todavía no calculada.");
+  if (S.casetasRuta.length){
+    L.push("Casetas de ida (" + S.casetasRuta.length + "): " +
+      S.casetasRuta.map(c => c.nombre + " " + money(tollEffective(c)) + " (" + tollKind(c) + ")").join("; "));
+    L.push("Total casetas ida aprox.: " + money(S.casetasIda));
+  } else if (S.ruta) L.push("Casetas: ninguna detectada en la ruta elegida (por libre).");
+  L.push("Gasolina estimada: " + b.litros.toFixed(1) + " L · " + money(b.gasolina) +
+    " (rendimiento " + S.rendimiento + " km/L, precio " + money(S.precioLitro) + "/L aprox.)");
+  L.push("Presupuesto: cada quien debería llevar " + money(b.llevar) +
+    " · transporte " + money(b.transporte) + " · hospedaje " + money(b.hospedaje) +
+    " · comida por persona " + money(b.comidaPP) + " · diversión por persona " + money(b.diversionPP));
+  if (S.hotel) L.push("Hotel elegido: " + S.hotel.nombre + " · " + money(S.hotelCostoNoche) + " aprox. por noche");
+  const lugares = S.lugares.filter(x => !x.esEscala).slice(0, 14);
+  if (lugares.length)
+    L.push("Lugares principales: " + lugares.map(x =>
+      x.nombre + " (" + x.cat + ", " + fmtMin(x.mins) + ", " + (x.costo ? money(x.costo) + " aprox." : "gratis") +
+      ", mejor " + x.hora + (x.horario ? ", horario " + x.horario : "") + ")").join("; "));
+  const escalas = S.lugares.filter(x => x.esEscala).slice(0, 6);
+  if (escalas.length)
+    L.push("Escalas en el camino: " + escalas.map(x => x.nombre + " (desvío " + x.desvioKm + " km aprox.)").join("; "));
+  if (S.seleccion.length)
+    L.push("Lugares ya elegidos para el itinerario: " + S.seleccion.map(x => x.nombre).join(", "));
+  return L.join("\n").slice(0, 3800);
+}
+async function preguntarIA(pregunta){
+  pregunta = String(pregunta || "").trim().slice(0, 400);
+  if (!pregunta || iaCargando) return;
+  iaPregunta = pregunta; iaCargando = true; iaRespuesta = "";
+  render();
+  try {
+    const r = await fetch("/api/ia", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pregunta, contexto: iaContexto() })
+    });
+    const j = await r.json().catch(() => null);
+    iaRespuesta = (r.ok && j && j.respuesta) ? String(j.respuesta)
+      : "La IA está descansando, inténtalo en un rato. Tu ruta y presupuesto siguen calculados como siempre.";
+  } catch(e){
+    iaRespuesta = "La IA está descansando, inténtalo en un rato. Tu ruta y presupuesto siguen calculados como siempre.";
+  }
+  iaCargando = false;
+  render();
+}
+function iaHtml(){
+  const rapidas = ["¿Cuántas casetas son y cuánto es?",
+    "Ármame el plan del primer día",
+    "¿Me alcanza el presupuesto? ¿Cuánto debería llevar cada quien?"];
+  return `<section class="card magenta"><h2 class="sec">✨ Pregúntale a Rutea</h2>
+    <p class="mut">Pregunta sobre <strong>tu viaje calculado</strong>: casetas, presupuesto, qué lugares te quedan bien según tu hora de llegada. Responde solo con los datos de tu ruta, en montos aproximados.</p>
+    ${S.ruta ? "" : `<p class="mut">Primero calcula tu ruta en <strong>Viaje</strong> para que responda con tus números.</p>`}
+    <div class="opts">${rapidas.map(q => `<button type="button" class="opt" data-ia-q="${esc(q)}" ${iaCargando ? "disabled" : ""}>${esc(q)}</button>`).join("")}</div>
+    <label class="lbl" for="iaInput">Tu pregunta</label>
+    <div style="display:flex;gap:7px;flex-wrap:wrap">
+      <input class="inp" id="iaInput" maxlength="400" placeholder="Ej. ¿A qué hora me conviene salir?" value="${esc(iaPregunta)}" style="flex:1 1 220px;width:auto">
+      <button class="btn primary" type="button" id="btnIA" ${iaCargando ? "disabled" : ""}>Preguntar</button>
+    </div>
+    ${iaCargando ? `<p class="mut" style="margin-top:10px"><span class="spin"></span>Pensando con los datos de tu viaje…</p>` : ""}
+    ${iaRespuesta ? `<div class="ia-resp">${esc(iaRespuesta).replace(/\n/g, "<br>")}</div>
+    <p class="mut">Respuesta generada con los datos de tu viaje; los montos son aproximados. Verifica casetas en la página oficial antes de salir.</p>` : ""}
+  </section>`;
+}
+function bindIA(){
+  document.querySelectorAll("[data-ia-q]").forEach(b => b.onclick = () => preguntarIA(b.dataset.iaQ));
+  const btn = $("#btnIA"), inp = $("#iaInput");
+  if (btn && inp){
+    btn.onclick = () => preguntarIA(inp.value);
+    inp.onkeydown = e => { if (e.key === "Enter"){ e.preventDefault(); preguntarIA(inp.value); } };
+  }
+}
+
 function viewMas(){
   const wx = S.clima;
   const destName = S.destino ? encodeURIComponent(S.destino.nombre) : "";
   return `
+  ${iaHtml()}
   <section class="card accent"><h2 class="sec">🌦️ Clima del destino</h2>
     ${S.destino ? (wx ? `<div class="wx">${wx.time.map((t,i) => `<div class="d"><strong>${wxIcon(wx.weather_code[i])} ${new Date(t+"T12:00:00").toLocaleDateString("es-MX",{weekday:"short",day:"numeric",month:"short"})}</strong><br>${Math.round(wx.temperature_2m_max[i])}° / ${Math.round(wx.temperature_2m_min[i])}°<br>Lluvia ${wx.precipitation_probability_max[i] ?? "—"}%<br>Atardecer ${String(wx.sunset[i]).slice(11,16)}</div>`).join("")}</div><p class="mut">Clima en vivo: Open-Meteo. Programa miradores cerca del atardecer.</p>`
       : `<p class="mut">Consulta el clima real de ${esc(S.destino.nombre)} para tus fechas.</p><button class="btn primary" type="button" id="btnClima">Ver clima en vivo</button>`)
@@ -2125,6 +2415,7 @@ function viewMas(){
   </section>`;
 }
 function bindMas(){
+  bindIA();
   const gk = $("#gKey"); if (gk) gk.addEventListener("change", () => { S.gKey = gk.value.trim(); save(); banner(S.gKey ? "Clave de Google guardada en este dispositivo. Calcula tu ruta para pedir su estimado de casetas." : "Clave de Google borrada.", "ok"); });
   const bc = $("#btnClima"); if (bc) bc.onclick = loadWeather;
   document.querySelectorAll("[data-pack]").forEach(c => c.addEventListener("change", () => { S.packChecks[c.dataset.pack] = c.checked; save(); render(); }));

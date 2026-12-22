@@ -28,10 +28,10 @@
   <p>Rutea es una herramienta gratuita para planear viajes por carretera en México. No necesitas crear una cuenta ni darnos tu nombre, correo o contraseña para usarla. No vendemos tus datos personales.</p>
 
   <h2>Qué se guarda y dónde</h2>
-  <p>Tus viajes, presupuestos, gastos y ajustes se guardan únicamente en el almacenamiento local de tu propio navegador (localStorage) en tu dispositivo. Rutea no tiene un servidor que reciba o almacene esa información. Si borras los datos del navegador, esa información se elimina.</p>
+  <p>Tus viajes, presupuestos, gastos y ajustes se guardan en el almacenamiento local de tu propio navegador (localStorage) en tu dispositivo. No operamos un servidor que almacene esa información. Si borras los datos del navegador, esa información se elimina. La única excepción es «Pregúntale a Rutea», descrita abajo, y solo cuando tú la usas.</p>
 
   <h2>Tu ubicación</h2>
-  <p>Si tocas «Usar mi ubicación», tu navegador te pedirá permiso para compartirla. La ubicación se usa en ese momento para buscar el lugar de partida o mostrarte en el mapa, y se envía como coordenadas al servicio de búsqueda de lugares indicado abajo. No la guardamos en ningún servidor nuestro porque no operamos ninguno.</p>
+  <p>Si tocas «Usar mi ubicación», tu navegador te pedirá permiso para compartirla. La ubicación se usa en ese momento para buscar el lugar de partida o mostrarte en el mapa, y se envía como coordenadas al servicio de búsqueda de lugares indicado abajo. No la guardamos.</p>
 
   <h2>Servicios externos que consulta Rutea</h2>
   <p>Para darte datos en vivo, tu navegador consulta directamente estos servicios públicos, que reciben la información necesaria para responder (por ejemplo, el nombre del lugar que buscas o las coordenadas de tu ruta):</p>
@@ -41,8 +41,12 @@
     <li>Overpass API (atracciones y casetas cercanas a tu ruta).</li>
     <li>Open-Meteo (clima).</li>
     <li>Wikipedia y Wikimedia (descripciones y fotos de lugares).</li>
+    <li>Openverse (fotos con licencia libre de lugares y hoteles).</li>
   </ul>
   <p>Cada servicio trata esos datos según su propia política de privacidad. Si decides agregar tu propia clave de Google para el estimado de casetas, esa clave se guarda solo en tu navegador y las consultas van directo a Google.</p>
+
+  <h2>«Pregúntale a Rutea» (inteligencia artificial)</h2>
+  <p>Si usas la función «Pregúntale a Rutea», tu pregunta y un resumen de tu viaje calculado (origen, destino, ruta elegida, casetas, gasolina, presupuesto, horarios y lugares principales) se envían a nuestro servidor en Cloudflare y se procesan con la inteligencia artificial de Cloudflare (Workers AI) para generar la respuesta. No incluimos tu nombre, correo ni contraseñas, y Rutea no guarda tus preguntas ni las respuestas. Cloudflare trata esos datos según su propia política de privacidad. Si no usas esta función, nada de tu viaje sale de tu navegador por esta vía. Las respuestas de la IA pueden contener errores: los montos son aproximados y conviene verificarlos, en especial las casetas en la página oficial de la SICT.</p>
 
   <h2>Publicidad y cookies</h2>
   <p>Rutea puede mostrar anuncios de Google AdSense. Google y sus socios pueden usar cookies para mostrar anuncios basados en tus visitas a este y otros sitios. Puedes desactivar la publicidad personalizada en la configuración de anuncios de Google: <a href="https://adssettings.google.com" rel="noopener">adssettings.google.com</a>. También puedes bloquear o borrar cookies desde los ajustes de tu navegador; Rutea seguirá funcionando.</p>

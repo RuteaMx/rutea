@@ -1,1 +1,13 @@
-{"name": "rutea", "compatibility_date": "2026-12-22", "assets": {"directory": "."}}
+{
+  "name": "rutea",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-22",
+  "assets": {
+    "directory": ".",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "ai": {
+    "binding": "AI"
+  }
+}

@@ -122,6 +122,28 @@ const money = x => "$" + Math.round(Number(x) || 0).toLocaleString("es-MX");
 const fmtMin = m => { m = Math.round(m); if (m < 60) return m + " min"; const h = Math.floor(m/60), r = m % 60; return h + " h" + (r ? " " + r + " min" : ""); };
 const fmtHora = mins => { mins = ((Math.round(mins) % 1440) + 1440) % 1440; const h = Math.floor(mins/60), m = mins % 60; return String(h).padStart(2,"0") + ":" + String(m).padStart(2,"0"); };
 const parseHora = s => { const p = String(s || "07:00").split(":"); return (Number(p[0])||0) * 60 + (Number(p[1])||0); };
+function llegadaMins(){ return parseHora(S.salidaHora || "07:00") + (S.ruta ? S.ruta.mins : 0); }
+function cierreMins(p){
+  const m = String(p.horario || "").match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  let c = Number(m[3]) * 60 + Number(m[4]);
+  if (c <= Number(m[1]) * 60 + Number(m[2])) c += 1440;
+  return c;
+}
+function sugerenciaLugar(p){
+  if (!S.ruta) return "";
+  if (p.esEscala) return "🛣️ Te queda de paso el día de salida";
+  const llegada = llegadaMins(), cierre = cierreMins(p);
+  if (cierre && llegada + 20 + (p.mins || 45) > cierre)
+    return "🌙 El día de llegada no alcanzas antes de que cierre (" + fmtHora(cierre) + "); mejor otro día temprano";
+  if (p.hora === "manana" && llegada >= 13 * 60)
+    return "🌅 Luce en la mañana: mejor al día siguiente temprano";
+  if (p.hora === "atardecer" && llegada <= 17.5 * 60)
+    return "🌇 Te queda bien el día de llegada, hacia el atardecer";
+  if (llegada + (p.mins || 45) <= 19.5 * 60)
+    return "✅ Te queda bien el día de llegada (llegas aprox. " + fmtHora(llegada) + ")";
+  return "📅 Mejor déjalo para el día siguiente, llegas ya tarde (" + fmtHora(llegada) + ")";
+}
 const uid = () => "x" + Math.random().toString(36).slice(2, 9);
 function banner(msg, kind){
   const b = $("#banner"); if (!b) return;
@@ -285,8 +307,10 @@ function viewViaje(){
     <div style="margin-top:8px"><button class="btn small" type="button" id="locDestino">📍 Usar mi ubicación</button></div>
     <div class="grid2">
       <div><label class="lbl" for="fecha">Fecha de salida</label><input class="inp" id="fecha" type="date" value="${esc(S.fecha)}"></div>
-      <div><label class="lbl">Días de viaje</label><div class="opts">${[1,2,3,4,5].map(d => optBtn("dias", String(d), d + (d===1?" día":" días"), String(S.dias))).join("")}</div></div>
+      <div><label class="lbl" for="horaSalidaViaje">¿A qué hora sales?</label><input class="inp" id="horaSalidaViaje" type="time" value="${esc(S.salidaHora || "07:00")}"></div>
     </div>
+    <div><label class="lbl">Días de viaje</label><div class="opts">${[1,2,3,4,5].map(d => optBtn("dias", String(d), d + (d===1?" día":" días"), String(S.dias))).join("")}</div></div>
+    ${S.ruta ? `<p class="mut">🚗 Saliendo a las <strong>${esc(S.salidaHora || "07:00")}</strong> llegas aprox. a las <strong>${fmtHora(llegadaMins())}</strong> (${fmtMin(S.ruta.mins)} de manejo). Con eso Rutea te marca en cada lugar si te queda bien el día de llegada o mejor otro día.</p>` : `<p class="mut">Pon tu hora de salida y, al calcular la ruta, Rutea estima tu hora de llegada y qué lugares te quedan bien ese día.</p>`}
     <label class="lbl">¿Solo o compartido?</label>
     <div class="opts">${optBtn("modo","solo","Solo yo",S.modo)}${optBtn("modo","compartido","Compartido",S.modo)}</div>
     ${personasHtml}
@@ -327,6 +351,7 @@ function viewViaje(){
     <div class="kv">
       <span>Distancia por carretera</span><b>${S.ruta.km.toFixed(0)} km</b>
       <span>Tiempo de manejo</span><b>${fmtMin(S.ruta.mins)}</b>
+      <span>Sales / llegas aprox.</span><b>${esc(S.salidaHora || "07:00")} → ${fmtHora(llegadaMins())}</b>
       <span>Casetas en la ruta</span><b>${S.casetasRuta.length ? S.casetasRuta.length + " detectadas" : "—"}</b>
       <span>Gasolina estimada</span><b>${money(b.gasolina)} (${b.litros.toFixed(1)} L)</b>
       <span>Cada quien debería llevar</span><b>${money(b.llevar)}</b>
@@ -356,6 +381,7 @@ function bindViaje(){
   const locO = $("#locOrigen"); if (locO) locO.onclick = () => useMyLocation("origen");
   const locD = $("#locDestino"); if (locD) locD.onclick = () => useMyLocation("destino");
   on("fecha", e => { S.fecha = e.target.value; S.clima = null; save(); });
+  on("horaSalidaViaje", e => { S.salidaHora = e.target.value || "07:00"; S.itinerario = null; save(); render(); });
   on("rend", e => { S.rendimiento = Number(e.target.value) || S.rendimiento; save(); render(); });
   on("precio", e => { S.precioLitro = Number(e.target.value) || S.precioLitro; save(); render(); });
   on("casetas", e => { S.casetasIda = Number(e.target.value) || 0; save(); render(); });
@@ -840,7 +866,7 @@ function classifyPlace(p){
   const info = CAT_INFO[k];
   const wiki = t.wikipedia || t.wikidata || "";
   const tags = {};
-  ["tourism","natural","leisure","historic","amenity","cuisine","religion","building","man_made","waterway","sport"].forEach(key => { if (t[key]) tags[key] = t[key]; });
+  ["tourism","natural","leisure","historic","amenity","cuisine","religion","building","man_made","waterway","sport","description","addr:street","addr:city","fee","wheelchair"].forEach(key => { if (t[key]) tags[key] = t[key]; });
   return {
     id: p.id, nombre: p.nombre || "Lugar sin nombre", lat: p.lat, lon: p.lon,
     cat: info.cat, tipo: k, tags, mins: info.mins, costo: info.costo, hora: info.hora,
@@ -989,8 +1015,23 @@ function sortPlaces(places){
   places.sort((a,b) => (a.esEscala - b.esEscala) || rank(a) - rank(b) || haversineKm(S.destino, a) - haversineKm(S.destino, b));
   return places.slice(0, 60);
 }
+async function wikiSummaryByName(nombre, localidad){
+  // Busca el artículo del lugar; solo acepta si el título comparte palabras
+  // significativas con el nombre (no traer otro lugar con nombre parecido).
+  const q = nombre + (localidad ? " " + localidad : "");
+  const s = await fetchJSON("https://es.wikipedia.org/w/api.php?action=query&format=json&origin=*&list=search&srlimit=4&srsearch=" + encodeURIComponent(q), {}, 0);
+  const words = normName(nombre).split(" ").filter(w => w.length > 3 && !/^(zona|arqueologica|hotel|museo|parque|iglesia|templo|cerro|playa|mercado|restaurante|el|la|los|las|de|del)$/.test(w));
+  for (const hit of (s.query && s.query.search) || []){
+    const titleWords = normName(hit.title).split(" ");
+    const match = words.filter(w => titleWords.some(tw => tw.includes(w) || w.includes(tw))).length;
+    if (!words.length || match < Math.min(1, words.length)) continue;
+    const sum = await fetchJSON("https://es.wikipedia.org/api/rest_v1/page/summary/" + encodeURIComponent(hit.title), {}, 0);
+    if (sum && sum.extract && sum.type !== "disambiguation") return sum;
+  }
+  return null;
+}
 async function enrichWikipedia(){
-  const targets = S.lugares.filter(p => p.wiki && !p.desc).slice(0, 12);
+  const targets = S.lugares.filter(p => !p.desc && (p.wiki || p.prio === "imperdible" || p.prio === "si")).slice(0, 20);
   for (const p of targets){
     try {
       let title = "";
@@ -1000,14 +1041,17 @@ async function enrichWikipedia(){
         const ent = q.entities && q.entities[p.wiki];
         title = ent && ent.sitelinks && ent.sitelinks.eswiki ? ent.sitelinks.eswiki.title : "";
       }
-      if (!title) continue;
-      const s = await fetchJSON("https://es.wikipedia.org/api/rest_v1/page/summary/" + encodeURIComponent(title), {}, 0);
+      let s = null;
+      if (title) s = await fetchJSON("https://es.wikipedia.org/api/rest_v1/page/summary/" + encodeURIComponent(title), {}, 0);
+      else s = await wikiSummaryByName(p.nombre, S.destino ? S.destino.nombre : "");
+      if (!s) continue;
       if (s.extract){ p.desc = s.extract; p.descFuente = ""; }
       if (s.thumbnail && s.thumbnail.source){ p.foto = s.thumbnail.source; p.fotoFuente = "Fotos del lugar y alrededores"; }
       if (s.originalimage && s.originalimage.source) p.fotos = [s.originalimage.source];
     } catch(e){ /* sin descripción: la tarjeta sigue útil */ }
+    await new Promise(res => setTimeout(res, 250));
   }
-  save(); if (S.tab === "mapa") render();
+  save(); if (S.tab === "mapa" && !detailId) render();
   enrichPlacePhotos();
 }
 
@@ -1079,26 +1123,47 @@ async function enrichPlacePhotos(){
     save(); if (S.tab === "mapa" && !detailId) render();
   } finally { fotosEnCurso = false; }
 }
+const descUsadas = new Set();
 function queEncontrar(p){
   if (p.desc) return { texto: p.desc, fuente: "" };
   const t = p.tags || {}, tipo = p.tipo || p.cat;
+  if (t.description && String(t.description).length > 25) return { texto: String(t.description), fuente: "" };
   const cocina = { mexican:"comida mexicana", seafood:"mariscos", regional:"comida regional", tacos:"tacos", pizza:"pizza", burger:"hamburguesas", coffee_shop:"café", bakery:"panadería", ice_cream:"helados", chinese:"comida china", japanese:"comida japonesa", italian:"comida italiana", steak_house:"cortes de carne", barbecue:"carnes asadas" };
-  let texto = "";
-  if (tipo === "playa") texto = "Playa para nadar, caminar por la orilla y ver el atardecer. Lleva traje de baño, toalla y bloqueador; revisa ahí mismo si hay salvavidas y qué tan fuerte está el oleaje antes de meterte.";
-  else if (tipo === "cascada") texto = "Naturaleza con agua: cascada o manantial para refrescarte y tomar fotos. Lleva calzado que se pueda mojar y pregunta ahí por el acceso y si se puede nadar.";
-  else if (tipo === "mirador") texto = "Mirador para ver el paisaje y tomar fotos panorámicas. Luce más al amanecer o al atardecer; es una parada corta en tu ruta.";
-  else if (tipo === "museo") texto = "Museo o galería: cultura e historia del lugar en salas de exhibición. Buena opción para el mediodía, cuando el sol pega más fuerte.";
+  const detalle = [];
+  const tradMap = { archaeological_site:"sitio arqueológico", peak:"cerro o cima", artwork:"arte urbano", viewpoint:"mirador", museum:"museo", gallery:"galería", beach:"playa", waterfall:"cascada", park:"parque", nature_reserve:"reserva natural", ruins:"ruinas", castle:"castillo", church:"iglesia", chapel:"capilla", attraction:"atracción", theme_park:"parque temático", zoo:"zoológico", aquarium:"acuario", hot_spring:"aguas termales", cave_entrance:"cueva" };
+  const trad = v => tradMap[String(v || "")] || String(v || "").replace(/_/g, " ");
+  if (t.historic) detalle.push("está registrado como " + trad(t.historic));
+  if (t.tourism && !/attraction|yes/.test(t.tourism)) detalle.push("en el mapa figura como " + trad(t.tourism));
+  if (t.leisure) detalle.push("es zona de " + trad(t.leisure));
+  if (t.natural) detalle.push("es un punto natural: " + trad(t.natural));
+  if (t.religion) detalle.push("de tradición " + trad(t.religion));
+  if (t.building && t.building !== "yes") detalle.push("edificio tipo " + trad(t.building));
+  if (t.sport) detalle.push("para " + trad(t.sport));
+  if (t["addr:street"]) detalle.push("sobre " + t["addr:street"] + (t["addr:city"] ? ", " + t["addr:city"] : ""));
+  if (t.fee === "yes") detalle.push("con costo de entrada registrado");
+  if (t.fee === "no") detalle.push("sin costo de entrada registrado");
+  if (S.destino && !p.esEscala) detalle.push("a " + (Math.round(haversineKm(S.destino, p) * 10) / 10) + " km aprox. de " + S.destino.nombre);
+  if (p.esEscala) detalle.push("escala en el camino, desvío de " + p.desvioKm + " km aprox.");
+  let base = "";
+  if (tipo === "playa") base = p.nombre + ": playa para nadar, caminar por la orilla y ver el atardecer. Revisa ahí si hay salvavidas y el oleaje antes de meterte.";
+  else if (tipo === "cascada") base = p.nombre + ": naturaleza con agua para refrescarte y tomar fotos; lleva calzado que se pueda mojar y pregunta ahí por el acceso.";
+  else if (tipo === "mirador") base = p.nombre + ": mirador para el paisaje y fotos panorámicas; luce más al amanecer o al atardecer y es parada corta.";
+  else if (tipo === "museo") base = p.nombre + ": museo o galería para conocer la cultura e historia de la zona; buena opción al mediodía, cuando el sol pega más.";
   else if (tipo === "comida" || p.cat === "comida"){
-    const c = t.cuisine ? t.cuisine.split(";").map(x => cocina[x.trim()] || x.trim().replace(/_/g, " ")).join(", ") : "";
-    texto = (t.amenity === "marketplace" ? "Mercado local: comida, antojitos y productos de la región en un solo lugar." :
-      "Lugar para comer" + (c ? ": según el mapa sirven " + c : "") + ". El costo de la tarjeta es un aproximado por persona; el menú y los precios reales se confirman ahí.");
+    const c = t.cuisine ? t.cuisine.split(";").map(x => cocina[x.trim()] || trad(x.trim())).join(", ") : "";
+    base = t.amenity === "marketplace"
+      ? p.nombre + ": mercado local con comida, antojitos y productos de la región en un solo lugar."
+      : p.nombre + ": lugar para comer" + (c ? ", según el mapa sirven " + c : "") + ". El costo de la tarjeta es aproximado por persona; menú y precios reales se confirman ahí.";
   }
-  else if (tipo === "templo") texto = "Templo o iglesia, parte del centro y la historia del lugar. Entra con respeto si hay celebración; por fuera suele ser de los puntos más fotografiados.";
-  else if (tipo === "historico" || t.historic) texto = "Sitio histórico registrado en el mapa" + (t.historic ? " (" + String(t.historic).replace(/_/g, " ") + ")" : "") + ": parte de la historia y la identidad del lugar, bueno para caminarlo y tomar fotos.";
-  else if (tipo === "parque" || p.cat === "naturaleza") texto = "Naturaleza y aire libre: parque o área verde para caminar, descansar a la sombra y estirar las piernas entre manejos.";
-  else if (t.tourism) texto = "Atracción turística registrada en el mapa (" + String(t.tourism).replace(/_/g, " ") + "). Revisa ahí horarios y costo de entrada; el de la tarjeta es aproximado.";
-  else texto = "Punto de interés registrado en el mapa abierto de la zona. Vale como parada corta si te queda de paso; confirma ahí qué ofrece.";
+  else if (tipo === "templo") base = p.nombre + ": templo parte del centro y la historia del lugar; entra con respeto si hay celebración y por fuera suele ser de los puntos más fotografiados.";
+  else if (tipo === "historico" || t.historic) base = p.nombre + ": sitio histórico para caminarlo con calma y tomar fotos, parte de la identidad de la zona.";
+  else if (tipo === "parque" || p.cat === "naturaleza") base = p.nombre + ": naturaleza y aire libre para caminar, descansar a la sombra y estirar las piernas entre manejos.";
+  else base = p.nombre + ": punto de interés de la zona, bueno como parada si te queda de paso; confirma ahí qué ofrece.";
+  let texto = base + (detalle.length ? " Datos del lugar: " + detalle.join("; ") + "." : "");
   if (p.horario) texto += " Horario según el mapa: " + p.horario + ".";
+  // Deduplicación: si otro lugar ya mostró el mismo texto, se distingue con sus datos reales.
+  if (descUsadas.has(texto)) texto = p.nombre + " — " + texto;
+  descUsadas.add(texto);
   return { texto, fuente: "" };
 }
 /* Respaldo de imágenes sin handlers inline (la CSP los bloquea):
@@ -1160,6 +1225,7 @@ function renderPlaceDetail(){
         ${p.esEscala ? `<span class="chip ok">Escala en el camino · desvío ${p.desvioKm} km</span>` : ""}
         ${votes.length ? `<span class="chip mg">♥ ${votes.length}</span>` : ""}
       </div>
+      ${sugerenciaLugar(p) ? `<p style="margin:10px 0 0"><span class="chip ok" style="white-space:normal">${esc(sugerenciaLugar(p))}</span></p>` : ""}
       <h4 class="sec" style="margin:14px 0 4px">👀 Qué vas a encontrar</h4>
       <p style="font-size:14.5px;margin:0">${esc(que.texto)}</p>
       ${que.fuente ? `<p class="mut">Fuente: ${esc(que.fuente)}.</p>` : ""}
@@ -1239,6 +1305,7 @@ function viewMapa(){
 }
 let catSel = "todos";
 function placesHtml(){
+  descUsadas.clear();
   const match = p => catSel === "todos" || p.cat === catSel || (catSel === "imperdible" && p.prio === "imperdible") || (catSel === "escalas" && p.esEscala);
   const list = S.lugares.filter(match);
   if (!list.length) return `<p class="mut">No hay lugares en esta categoría todavía. Toca «Actualizar lugares».</p>`;
@@ -1267,6 +1334,7 @@ function placeCard(p){
   const added = S.seleccion.some(x => x.id === p.id);
   const votes = S.votos[p.id] || [];
   const horaTxt = { manana:"Mañana", mediodia:"Mediodía", tarde:"Tarde", atardecer:"Atardecer" }[p.hora] || p.hora;
+  const descTxt = queEncontrar(p).texto;
   return `<article class="card place" style="margin-bottom:10px">
     <button type="button" class="place-head" data-info="${p.id}" aria-label="Ver información de ${esc(p.nombre)}">
       ${placeThumb(p)}
@@ -1278,10 +1346,11 @@ function placeCard(p){
           ${p.esEscala ? `<span class="chip ok">Escala · desvío ${p.desvioKm} km</span>` : ""}
           ${votes.length ? `<span class="chip mg">♥ ${votes.length}</span>` : ""}
         </span>
+        ${sugerenciaLugar(p) ? `<span class="chip ok" style="white-space:normal">${esc(sugerenciaLugar(p))}</span>` : ""}
         <span class="place-more">Ver información · fotos y qué vas a encontrar ›</span>
       </span>
     </button>
-    ${p.desc ? `<p style="font-size:13.5px">${esc(p.desc.slice(0, 220))}${p.desc.length > 220 ? "…" : ""}</p>` : ""}
+    <p style="font-size:13.5px">${esc(descTxt.slice(0, 220))}${descTxt.length > 220 ? "…" : ""}</p>
     <div class="kv">
       <span>Tiempo recomendado</span><b>${fmtMin(p.mins)}</b>
       <span>Costo aprox. por persona</span><b>${p.costo ? money(p.costo) : "Gratis"}</b>
@@ -1439,14 +1508,22 @@ async function enrichHotelPhotos(){
       const hit = cache[fotoKey(h)];
       if (hit && hit.foto){ h.foto = hit.foto; h.fotos = hit.fotos; h.fotoFuente = hit.fuente; continue; }
       try {
-        let fotos = await commonsPhotos(h, 500, 20);
-        if (!fotos.length) fotos = await commonsPhotos(h, 1500, 20);
+        let fotos = [];
+        try {
+          const sum = await wikiSummaryByName(h.nombre, S.destino ? S.destino.nombre : "");
+          if (sum && sum.thumbnail && sum.thumbnail.source) fotos = [sum.thumbnail.source];
+          if (sum && sum.originalimage && sum.originalimage.source) fotos.push(sum.originalimage.source);
+        } catch(e){}
+        if (!fotos.length) fotos = await commonsPhotos(h, 700, 20);
+        if (!fotos.length) fotos = await commonsPhotos(h, 2000, 20);
+        if (!fotos.length) fotos = await commonsPhotos(h, 3500, 20);
         if (fotos.length){
           h.foto = fotos[0]; h.fotos = fotos;
           h.fotoFuente = "Fotos del hotel y alrededores";
           cache[fotoKey(h)] = { foto: h.foto, fotos: h.fotos, fuente: h.fotoFuente };
         }
       } catch(e){ /* sin foto libre: degradado con 🏨 */ }
+      if (h.foto){ save(); if (S.tab === "presupuesto" && !hotelDetailKey) render(); if (hotelDetailKey) renderHotelDetail(); }
       await new Promise(res => setTimeout(res, 300));
     }
     try { localStorage.setItem(FOTOS_LS, JSON.stringify(cache)); } catch(e){}
@@ -1487,7 +1564,7 @@ function openHotelDetail(key){
   renderHotelDetail();
   const h = hotelByKey(hotelDetailKey);
   if (h && (!h.fotos || h.fotos.length < 2)){
-    commonsPhotos(h, 1500, 20).then(fotos => {
+    commonsPhotos(h, 3500, 20).then(fotos => {
       if (fotos.length){
         const real = hotelDetailKey === "elegido" ? S.hotel : (S.hotelesCerca || [])[Number(hotelDetailKey)];
         if (real){ real.fotos = [...new Set([...(real.fotos || []), ...fotos])].slice(0, 6); if (!real.foto){ real.foto = fotos[0]; real.fotoFuente = "Fotos del hotel y alrededores"; } save(); }
@@ -1735,7 +1812,7 @@ function bindPresupuesto(){
     const h = S.hotelesCerca[Number(b.dataset.usehotel)]; if (!h) return;
     S.hotel = { nombre: h.nombre, completo: h.nombre, lat: h.lat, lon: h.lon, tags: h.tags || {}, foto: h.foto || "", fotos: h.fotos || [], fotoFuente: h.fotoFuente || "" };
     S.hotelTxt = h.nombre; S.hotelCostoNoche = h.costoNoche || precioHotelDefault(h);
-    save(); banner("Hotel elegido: " + h.nombre + " a " + money(S.hotelCostoNoche) + " aprox. por noche y cuarto. Ya está en tu presupuesto.", "ok"); render();
+    save(); banner("Hotel elegido: " + h.nombre + " a " + money(S.hotelCostoNoche) + " aprox. por noche y cuarto. Ya está en tu presupuesto.", "ok"); render(); enrichHotelPhotos();
   });
   document.querySelectorAll("[data-hotelinfo]").forEach(b => b.onclick = () => openHotelDetail(b.dataset.hotelinfo));
   const hpc = $("#hotelPersonasCuarto");
@@ -1827,7 +1904,7 @@ function viewItinerario(){
       <button class="btn" type="button" id="btnAutoAdd">Agregar imperdibles</button>
       <button class="btn" type="button" data-go="mapa">Elegir lugares en el mapa</button>
     </div>
-    <p class="mut">Lugares elegidos: ${S.seleccion.length}. El plan ordena por prioridad, votos y mejor hora, con traslados y comida incluidos.</p>
+    <p class="mut">Lugares elegidos: ${S.seleccion.length}. Sales a las <strong>${esc(S.salidaHora || "07:00")}</strong>${S.ruta ? " y llegas aprox. a las <strong>" + fmtHora(llegadaMins()) + "</strong>; el día 1 arranca a tu llegada" : ""}. El plan ordena por prioridad, votos y mejor hora, con traslados y comida incluidos.</p>
   </section>
   ${it.unassigned.length ? `<div class="alert warn">⚠️ <strong>No da tiempo</strong> para: ${it.unassigned.map(p => esc(p.nombre)).join(", ")}. Quita algún lugar, agrega un día o muévelo a otro viaje.</div>` : ""}
   ${it.days.map(day => `<section class="card ${day.dia % 2 ? "magenta" : "blue"}">

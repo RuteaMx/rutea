@@ -100,7 +100,9 @@ h2.sec{font-size:18px;margin:4px 0 10px}
 .map-tools{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0}
 .pin-ic{width:30px;height:30px;border-radius:50% 50% 50% 4px;transform:rotate(-45deg);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:14px;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.35)}
 .pin-ic span{transform:rotate(45deg)}
-.place img{width:100%;height:150px;object-fit:cover;border-radius:12px;margin-bottom:8px}
+.place>img{width:100%;height:150px;object-fit:cover;border-radius:12px;margin-bottom:8px}
+.place img.place-thumb,img.place-thumb{width:78px!important;height:78px!important;max-width:78px;flex:0 0 78px;object-fit:cover;border-radius:14px;margin:0!important}
+.place img.hotel-thumb,img.hotel-thumb{width:64px!important;height:64px!important;max-width:64px;flex:0 0 64px}
 .place h3{margin:2px 0 5px;font-size:16px}
 .vote-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .vote{border:1.5px solid var(--line);background:#fff;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:700}
@@ -141,10 +143,10 @@ h2.sec{font-size:18px;margin:4px 0 10px}
 }
 
 /* Lugares: miniatura junto al nombre + ficha de información */
-.place-head{display:flex;gap:12px;align-items:center;width:100%;text-align:left;border:0;background:none;padding:0;color:inherit}
+.place-head{display:flex;gap:12px;align-items:center;width:100%;text-align:left;border:0;background:none;padding:0;color:inherit;min-width:0}
 .place-thumb{width:78px;height:78px;flex:0 0 78px;border-radius:14px;object-fit:cover;margin:0!important}
 .place-thumb.grad{display:flex;align-items:center;justify-content:center;font-size:38px;background:var(--grad)}
-.place-head-txt{display:flex;flex-direction:column;gap:5px;min-width:0}
+.place-head-txt{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1 1 auto;overflow-wrap:break-word}
 .place-name{font-size:16.5px;font-weight:800;line-height:1.2}
 .place-chips{display:flex;gap:5px;flex-wrap:wrap}
 .place-more{font-size:12.5px;font-weight:800;color:var(--color-2)}
@@ -159,3 +161,5 @@ h2.sec{font-size:18px;margin:4px 0 10px}
 /* Carga por etapas + hotel */
 .load-stage{font-size:16px;font-weight:800;text-align:center;max-width:440px;margin-top:8px;line-height:1.35}
 .hotel-thumb{width:64px;height:64px;flex:0 0 64px;font-size:32px}
+span.place-thumb.hotel-thumb{width:64px;height:64px;flex:0 0 64px}
+span.place-thumb.hotel-thumb{width:64px;height:64px;flex:0 0 64px}

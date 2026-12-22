@@ -103,7 +103,8 @@ function freshState(){
     seleccion: [], votos: {}, votante: "p1",
     itinerario: null,
     gastos: [], checks: {}, packChecks: {},
-    clima: null, sugerencias: null, sugPresupuesto: 2000, sugDias: 2
+    clima: null, sugerencias: null, sugPresupuesto: 2000, sugDias: 2,
+    hotel: null, hotelTxt: "", hotelCostoNoche: 0, hotelesCerca: []
   };
 }
 let S = freshState();
@@ -144,8 +145,14 @@ function budgetInput(){
     idaYVuelta: S.idaYVuelta, desviosPct: S.desviosPct,
     rendimiento: S.rendimiento, aire: S.aire, precioLitro: S.precioLitro,
     casetasIda: S.casetasIda, dias: S.dias, personas: S.modo === "solo" ? 1 : S.personas.length,
-    nivel: S.nivel, overrides: S.overrides, split: S.split, colchonPct: S.colchonPct
+    nivel: S.nivel, overrides: hotelOverrides(), split: S.split, colchonPct: S.colchonPct
   };
+}
+function hotelOverrides(){
+  const ov = Object.assign({}, S.overrides);
+  if (ov.hospedaje == null && S.hotel && Number(S.hotelCostoNoche) > 0)
+    ov.hospedaje = Number(S.hotelCostoNoche) * Math.max(0, S.dias - 1);
+  return ov;
 }
 function budget(){ return calcBudget(budgetInput()); }
 function peopleList(){ return S.modo === "solo" ? [{id:"p1", nombre:"Yo"}] : S.personas; }
@@ -187,8 +194,8 @@ function bindOpts(scope){
 
 /* ============ Buscador de lugares (Nominatim en vivo) ============ */
 function placeField(id, label, which){
-  const cur = which === "origen" ? S.origen : S.destino;
-  const txt = which === "origen" ? S.origenTxt : S.destinoTxt;
+  const cur = which === "origen" ? S.origen : which === "hotel" ? S.hotel : S.destino;
+  const txt = which === "origen" ? S.origenTxt : which === "hotel" ? S.hotelTxt : S.destinoTxt;
   return `<label class="lbl" for="${id}">${label}</label>
   <div class="searchbox">
     <input class="inp" id="${id}" type="text" autocomplete="off" placeholder="Escribe un pueblo, ciudad o lugar de México…"
@@ -203,12 +210,13 @@ function bindSearch(id, which){
   let timer = null;
   input.addEventListener("input", () => {
     const q = input.value.trim();
-    if (which === "origen") S.origenTxt = q; else S.destinoTxt = q;
+    if (which === "origen") S.origenTxt = q; else if (which === "hotel") S.hotelTxt = q; else S.destinoTxt = q;
     clearTimeout(timer);
     if (q.length < 3){ box.hidden = true; return; }
     timer = setTimeout(async () => {
       try {
-        const url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=mx&accept-language=es&q=" + encodeURIComponent(q);
+        let url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=mx&accept-language=es&q=" + encodeURIComponent(q);
+        if (which === "hotel" && S.destino) url += "&viewbox=" + (S.destino.lon-0.35) + "," + (S.destino.lat+0.3) + "," + (S.destino.lon+0.35) + "," + (S.destino.lat-0.3);
         const res = await fetchJSON(url, { headers: { "Accept": "application/json" } });
         if (!res.length){ box.innerHTML = `<button type="button" disabled>Sin resultados en México para «${esc(q)}»</button>`; box.hidden = false; return; }
         box.innerHTML = res.map((r, i) => `<button type="button" data-i="${i}">${esc(r.name || r.display_name.split(",")[0])}<small>${esc(r.display_name)}</small></button>`).join("");
@@ -216,8 +224,15 @@ function bindSearch(id, which){
         box.querySelectorAll("[data-i]").forEach(b => b.onclick = () => {
           const r = res[Number(b.dataset.i)];
           const place = { nombre: (r.name || r.display_name.split(",")[0]).trim(), completo: r.display_name, lat: Number(r.lat), lon: Number(r.lon) };
+          if (which === "hotel"){
+            S.hotel = place; S.hotelTxt = place.nombre;
+            if (!(Number(S.hotelCostoNoche) > 0)) S.hotelCostoNoche = LEVELS[S.nivel].hospedaje;
+            box.hidden = true; save();
+            banner("Hotel guardado: " + place.nombre + ". El hospedaje del presupuesto usa " + money(S.hotelCostoNoche) + " aprox. por noche (editable).", "ok");
+            render(); return;
+          }
           if (which === "origen"){ S.origen = place; S.origenTxt = place.nombre; } else { S.destino = place; S.destinoTxt = place.nombre; }
-          S.ruta = null; S.lugares = []; S.itinerario = null; S.clima = null;
+          S.ruta = null; S.lugares = []; S.itinerario = null; S.clima = null; S.hotelesCerca = [];
           box.hidden = true; save(); render();
           if (S.origen && S.destino) planRoute();
         });
@@ -426,43 +441,242 @@ async function planRoute(){
   loadPlacesLive();
   googleTolls();
 }
-function overpassQuery(lat, lon, radius, kinds){
-  const around = "(around:" + radius + "," + lat + "," + lon + ")";
-  const parts = [];
-  if (kinds.includes("atracciones")){
-    parts.push(`node["tourism"~"attraction|museum|viewpoint|zoo|theme_park|gallery|artwork"]${around};`);
-    parts.push(`way["tourism"~"attraction|museum|viewpoint|zoo|theme_park|gallery"]${around};`);
-    parts.push(`node["historic"]${around};`);
-    parts.push(`node["natural"~"beach|waterfall|peak|cave_entrance|hot_spring|spring"]${around};`);
-    parts.push(`way["leisure"~"park|nature_reserve"]${around};`);
-    parts.push(`node["amenity"="place_of_worship"]["wikidata"]${around};`);
+/* Overpass robusto: UNA sola consulta combinada (nunca 20 en paralelo, eso satura
+   el servidor y deja todo vacío), con espejos, timeout por intento y espera entre
+   reintentos. Si Overpass no responde, se usa Nominatim como respaldo en vivo. */
+const OVERPASS_ENDPOINTS = [
+  { url: "https://overpass-api.de/api/interpreter", timeout: 40000 },
+  { url: "https://z.overpass-api.de/api/interpreter", timeout: 25000 },
+  { url: "https://overpass.kumi.systems/api/interpreter", timeout: 15000 }
+];
+async function overpassRaw(query){
+  let lastErr = null;
+  for (let i = 0; i < OVERPASS_ENDPOINTS.length; i++){
+    const ep = OVERPASS_ENDPOINTS[i];
+    try {
+      const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), ep.timeout) : null;
+      const r = await fetch(ep.url, {
+        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "data=" + encodeURIComponent(query), signal: ctl ? ctl.signal : undefined
+      });
+      if (timer) clearTimeout(timer);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const j = await r.json(); // algunos espejos caídos responden HTML con 200: esto lo detecta
+      if (!j || !Array.isArray(j.elements)) throw new Error("respuesta inválida");
+      return j.elements.map(el => {
+        const t = el.tags || {};
+        const la = el.lat != null ? el.lat : (el.center && el.center.lat);
+        const lo = el.lon != null ? el.lon : (el.center && el.center.lon);
+        if (la == null || lo == null) return null;
+        return { id: "osm" + el.type + el.id, nombre: t.name || t["name:es"] || "", tags: t, lat: la, lon: lo };
+      }).filter(Boolean);
+    } catch(e){
+      lastErr = e;
+      // Si el servidor principal ni siquiera respondió (cola saturada), no tiene
+      // caso esperar a los espejos: se pasa directo al respaldo Nominatim.
+      if (e && e.name === "AbortError") break;
+      if (i < OVERPASS_ENDPOINTS.length - 1) await new Promise(res => setTimeout(res, 2000 * (i + 1)));
+    }
   }
-  if (kinds.includes("comida")){
-    parts.push(`node["amenity"~"restaurant|cafe|marketplace"]["name"]${around};`);
+  throw lastErr || new Error("Overpass no respondió");
+}
+function combinedQuery(){
+  const d = S.destino, parts = [];
+  const aroundD = r => "(around:" + r + "," + d.lat + "," + d.lon + ")";
+  // Atracciones y comida del destino
+  parts.push(`node["tourism"~"attraction|museum|viewpoint|zoo|theme_park|gallery|artwork"]${aroundD(10000)};`);
+  parts.push(`way["tourism"~"attraction|museum|viewpoint|zoo|theme_park|gallery"]${aroundD(10000)};`);
+  parts.push(`node["historic"]${aroundD(10000)};`);
+  parts.push(`node["natural"~"beach|waterfall|peak|cave_entrance|hot_spring|spring"]${aroundD(10000)};`);
+  parts.push(`way["leisure"~"park|nature_reserve"]${aroundD(10000)};`);
+  parts.push(`node["amenity"="place_of_worship"]["wikidata"]${aroundD(10000)};`);
+  parts.push(`node["amenity"~"restaurant|cafe|marketplace"]["name"]${aroundD(10000)};`);
+  // Hoteles recomendados cerca del destino
+  parts.push(`node["tourism"~"hotel|hostel|guest_house|motel"]["name"]${aroundD(8000)};`);
+  parts.push(`way["tourism"~"hotel|hostel|guest_house|motel"]["name"]${aroundD(8000)};`);
+  // Escalas y gasolineras en el camino (muestras espaciadas, en la misma consulta)
+  if (S.ruta && S.ruta.geometry){
+    sampleRoutePoints(S.ruta.geometry, 40).slice(0, 6).forEach(pt => {
+      const a = "(around:5000," + pt.lat + "," + pt.lon + ")";
+      parts.push(`node["amenity"="fuel"]${a};`);
+      parts.push(`node["tourism"~"attraction|museum|viewpoint"]${a};`);
+      parts.push(`node["natural"~"beach|waterfall|hot_spring"]${a};`);
+    });
+    // Casetas: todas las del rectángulo de la ruta; luego se filtran por cercanía
+    // real a la carretera (antes se muestreaba cada 15 km con radio 3 km y las
+    // casetas entre muestras se perdían).
+    const g = S.ruta.geometry;
+    let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+    g.forEach(p => { minLat = Math.min(minLat,p[0]); maxLat = Math.max(maxLat,p[0]); minLon = Math.min(minLon,p[1]); maxLon = Math.max(maxLon,p[1]); });
+    if (maxLat - minLat < 5 && maxLon - minLon < 5){
+      parts.push(`node["barrier"="toll_booth"](${(minLat-0.04).toFixed(4)},${(minLon-0.04).toFixed(4)},${(maxLat+0.04).toFixed(4)},${(maxLon+0.04).toFixed(4)});`);
+    } else {
+      sampleRoutePoints(g, 10).slice(0, 30).forEach(pt => parts.push(`node["barrier"="toll_booth"](around:6000,${pt.lat},${pt.lon});`));
+    }
   }
-  if (kinds.includes("servicios")){
-    parts.push(`node["amenity"="fuel"]${around};`);
-    parts.push(`node["amenity"="toilets"]${around};`);
-    parts.push(`node["tourism"="viewpoint"]${around};`);
-  }
-  if (kinds.includes("casetas")){
-    parts.push(`node["barrier"="toll_booth"]${around};`);
-  }
-  return "[out:json][timeout:25];(" + parts.join("") + ");out center tags 120;";
+  return "[out:json][timeout:50];(" + parts.join("") + ");out center tags 500;";
 }
 async function overpass(lat, lon, radius, kinds){
-  const q = overpassQuery(lat, lon, radius, kinds);
-  const r = await fetchJSON("https://overpass-api.de/api/interpreter", {
-    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: "data=" + encodeURIComponent(q)
-  }, 1);
-  return (r.elements || []).map(el => {
-    const t = el.tags || {};
-    const la = el.lat != null ? el.lat : (el.center && el.center.lat);
-    const lo = el.lon != null ? el.lon : (el.center && el.center.lon);
-    if (la == null || lo == null) return null;
-    return { id: "osm" + el.type + el.id, nombre: t.name || t["name:es"] || "", tags: t, lat: la, lon: lo };
-  }).filter(Boolean);
+  // Compatibilidad para ¿A dónde voy?: una sola consulta, mismos espejos/reintentos.
+  const around = "(around:" + radius + "," + lat + "," + lon + ")";
+  const q = "[out:json][timeout:40];(node[\"tourism\"~\"attraction|museum|viewpoint\"]" + around +
+    ";node[\"historic\"]" + around + ";node[\"natural\"~\"beach|waterfall\"]" + around + ";);out center tags 200;";
+  return overpassRaw(q);
+}
+function distToRouteKm(p){
+  if (!S.ruta || !S.ruta.geometry || S.ruta.geometry.length < 2) return Infinity;
+  let best = Infinity;
+  const g = S.ruta.geometry;
+  for (let i = 0; i < g.length; i++){
+    const d = haversineKm({ lat: g[i][0], lon: g[i][1] }, p);
+    if (d < best) best = d;
+  }
+  return best;
+}
+function knownPlazasOnRoute(){
+  // Respaldo sin Overpass: plazas conocidas (con coordenadas) que tu carretera cruza.
+  if (!S.ruta || !S.ruta.geometry) return [];
+  return TARIFAS_CASETAS.filter(t => t.lat != null && distToRouteKm(t) <= 2.5)
+    .map(t => ({ nombre: t.nombre, lat: t.lat, lon: t.lon, monto: 0 }));
+}
+function finalizeTolls(rawTolls, prevMontos){
+  // Solo casetas que la carretera realmente cruza (a <=1.2 km de la ruta),
+  // sin duplicados de carriles (se prefiere la que trae nombre), en orden de ruta.
+  let tolls = rawTolls.filter(t => distToRouteKm(t) <= 1.2);
+  tolls.sort((a,b) => (b.nombre ? 1 : 0) - (a.nombre ? 1 : 0));
+  const dedup = [];
+  tolls.forEach(t => { if (!dedup.some(x => haversineKm(x, t) < 1.5)) dedup.push(t); });
+  // Sumar plazas conocidas que el mapa no trajo como caseta (respaldo geométrico)
+  knownPlazasOnRoute().forEach(k => {
+    if (!dedup.some(x => haversineKm(x, k) < 2.5)) dedup.push(k);
+  });
+  dedup.forEach(t => {
+    t.monto = prevMontos[t.lat.toFixed(3) + "|" + t.lon.toFixed(3)] || t.monto || 0;
+    if (!t.nombre) t.nombre = "Caseta (sin nombre en el mapa)";
+    const m = matchTarifa(t.nombre, t.lat, t.lon);
+    if (m){
+      t.tarifa = m.tarifaAuto; t.tarifaAnio = m.anio || ""; t.corredor = m.corredor || "";
+      if (/sin nombre/.test(t.nombre) || /^Plaza de Cobro \d+$/i.test(t.nombre)) t.nombre = m.nombre;
+    }
+  });
+  return estimateTolls(dedup);
+}
+function hotelCostoDefault(){ return LEVELS[S.nivel].hospedaje; }
+function finalizeHotels(raw){
+  const seen = new Set();
+  return raw.filter(h => h.nombre).map(h => ({
+    id: h.id || ("hotel" + h.lat.toFixed(4) + h.lon.toFixed(4)),
+    nombre: h.nombre, lat: h.lat, lon: h.lon,
+    distKm: Math.round(haversineKm(S.destino, h) * 10) / 10,
+    costoNoche: hotelCostoDefault()
+  })).filter(h => h.distKm <= 15).filter(h => {
+    const k = h.nombre.toLowerCase() + "|" + h.lat.toFixed(3);
+    if (seen.has(k)) return false; seen.add(k); return true;
+  }).sort((a,b) => a.distKm - b.distKm).slice(0, 12);
+}
+async function nominatimFallback(){
+  // Overpass saturado: Nominatim (mismo OpenStreetMap) sí responde. Consultas
+  // secuenciales con pausa, como pide su política de uso.
+  const d = S.destino;
+  const vb = (d.lon-0.11) + "," + (d.lat+0.10) + "," + (d.lon+0.11) + "," + (d.lat-0.10);
+  const searches = [
+    ["hotel", "hotel"], ["playa", "playa"], ["museo", "museo"],
+    ["parque", "parque"], ["mirador", "mirador"], ["restaurante", "comida"]
+  ];
+  const places = [], hotels = [];
+  for (const [term, kind] of searches){
+    try {
+      const url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=12&bounded=1&accept-language=es&viewbox=" + vb + "&q=" + encodeURIComponent(term);
+      const res = await fetchJSON(url, { headers: { "Accept": "application/json" } }, 0);
+      res.forEach(r => {
+        const p = { id: "nom" + r.osm_type + r.osm_id, nombre: (r.name || r.display_name.split(",")[0]).trim(),
+                    lat: Number(r.lat), lon: Number(r.lon), tags: {} };
+        if (!p.nombre || isNaN(p.lat)) return;
+        if (kind === "hotel"){ if (/hotel|hostel|posada|suites|resort|motel|casa|villa|departamento|hospedaje/i.test(p.nombre)) hotels.push(p); return; }
+        const info = CAT_INFO[kind] || CAT_INFO.otro;
+        places.push({ id: p.id, nombre: p.nombre, lat: p.lat, lon: p.lon, cat: info.cat, mins: info.mins,
+          costo: info.costo, hora: info.hora, prio: info.prio, wiki: "", horario: "", desc: "", foto: "",
+          esEscala: false, desvioKm: 0 });
+      });
+    } catch(e){ /* sigue con la siguiente búsqueda */ }
+    await new Promise(res => setTimeout(res, 1100));
+  }
+  return { places, hotels };
+}
+async function loadPlacesLive(){
+  if (!S.destino) return;
+  // Caché de 24 h: muestra al instante y refresca en segundo plano
+  try {
+    const cached = JSON.parse(localStorage.getItem(placesCacheKey()) || "null");
+    if (cached && Date.now() - cached.ts < 86400000 && cached.lugares && cached.lugares.length){
+      S.lugares = cached.lugares; S.casetasRuta = cached.casetasRuta || []; S.gasolineras = cached.gasolineras || [];
+      S.hotelesCerca = cached.hotelesCerca || [];
+      S.lugaresFuente = "guardados (actualizando en vivo…)";
+      save(); render();
+    }
+  } catch(e){}
+  banner("Buscando atracciones, hoteles, escalas y casetas en vivo… (puede tardar unos segundos)");
+  const prevMontos = {};
+  S.casetasRuta.forEach(c => { prevMontos[c.lat.toFixed(3) + "|" + c.lon.toFixed(3)] = c.monto || 0; });
+  try {
+    const elements = await overpassRaw(combinedQuery());
+    const places = [], fuels = [], rawTolls = [], rawHotels = [];
+    elements.forEach(p => {
+      const t = p.tags || {};
+      if (t.barrier === "toll_booth"){ rawTolls.push({ nombre: p.nombre, lat: p.lat, lon: p.lon }); return; }
+      if (/^(hotel|hostel|guest_house|motel)$/.test(t.tourism || "")){ rawHotels.push(p); return; }
+      if (t.amenity === "fuel"){ fuels.push({ nombre: p.nombre || "Gasolinera", lat: p.lat, lon: p.lon }); return; }
+      if (!p.nombre) return;
+      const c = classifyPlace(p);
+      if (haversineKm(S.destino, p) > 12){ c.esEscala = true; c.desvioKm = Math.round(distToRouteKm(p) * 10) / 10; }
+      places.push(c);
+    });
+    S.lugares = sortPlaces(places);
+    S.hotelesCerca = finalizeHotels(rawHotels);
+    S.casetasRuta = finalizeTolls(rawTolls, prevMontos);
+    S.gasolineras = fuels.slice(0, 20);
+    applyTollSum();
+    S.lugaresFuente = "en vivo (OpenStreetMap)";
+    try { localStorage.setItem(placesCacheKey(), JSON.stringify({ ts: Date.now(), lugares: S.lugares, casetasRuta: S.casetasRuta, gasolineras: S.gasolineras, hotelesCerca: S.hotelesCerca })); } catch(e){}
+    save();
+    banner("Listo: " + S.lugares.length + " lugares, " + S.hotelesCerca.length + " hoteles cerca y " + S.casetasRuta.length + " caseta(s) en tu ruta. Agrégalos desde el mapa; el hotel, en Presupuesto.", "ok");
+    render();
+    enrichTollLocations(S.casetasRuta);
+    enrichWikipedia();
+  } catch(e){
+    // Overpass no respondió tras los reintentos: respaldo en vivo con Nominatim
+    // para lugares/hoteles y plazas conocidas para casetas. Nunca vacío en silencio.
+    try {
+      const fb = await nominatimFallback();
+      if (fb.places.length || fb.hotels.length){
+        S.lugares = sortPlaces(fb.places);
+        S.hotelesCerca = finalizeHotels(fb.hotels);
+        S.casetasRuta = finalizeTolls([], prevMontos);
+        applyTollSum();
+        S.lugaresFuente = "en vivo (OpenStreetMap vía Nominatim; el servidor de atracciones estaba saturado)";
+        save();
+        banner("El servidor de atracciones (Overpass) está saturado, pero cargué " + S.lugares.length + " lugares y " + S.hotelesCerca.length + " hoteles desde OpenStreetMap, y " + S.casetasRuta.length + " caseta(s) conocidas de tu ruta. Toca «Actualizar lugares» en unos minutos para la lista completa.", "ok");
+        render();
+        enrichTollLocations(S.casetasRuta);
+        return;
+      }
+      throw new Error("sin respaldo");
+    } catch(e2){
+      const key = S.destino.nombre.toLowerCase().includes("taxco") ? "taxco" : null;
+      S.casetasRuta = finalizeTolls([], prevMontos);
+      applyTollSum();
+      if (key){
+        S.lugares = FALLBACK[key].map((p,i) => ({ id:"fb"+i, nombre:p.nombre, lat:p.lat, lon:p.lon, cat:p.cat, mins:p.mins, costo:p.costo, hora:p.hora, prio: i<2?"imperdible":"si", wiki:"", horario:"", desc:p.desc, foto:"", esEscala:false, desvioKm:0 }));
+        S.lugaresFuente = "respaldo sin conexión";
+        banner("Sin conexión con los lugares en vivo. Mostrando lugares guardados de respaldo para Taxco; con internet se actualizan solos.", "err");
+      } else {
+        S.lugares = []; S.lugaresFuente = "sin conexión";
+        banner("No se pudieron cargar las atracciones: el servidor de lugares está saturado o no hay internet. Tu ruta y presupuesto sí están calculados" + (S.casetasRuta.length ? ", con " + S.casetasRuta.length + " caseta(s) conocidas" : "") + ". Espera unos minutos y toca «Actualizar lugares» en el mapa.", "err");
+      }
+      save(); render();
+    }
+  }
 }
 const CAT_INFO = {
   museo:      { cat:"museo", mins:75, costo:60, hora:"manana", prio:"si" },
@@ -510,7 +724,7 @@ function sampleRoutePoints(geometry, everyKm){
 function placesCacheKey(){ return "rutea-places-" + S.destino.lat.toFixed(2) + "-" + S.destino.lon.toFixed(2); }
 /* Tarifas publicadas de plazas conocidas (auto). Se llena con tarifas verificadas;
    si una caseta no coincide, su precio se marca como ESTIMADO, nunca como seguro. */
-const TARIFAS_CASETAS = [{"nombre":"Tlalpan","alias":["Caseta Tlalpan","Caseta de Tlalpan","Plaza de cobro Tlalpan"],"corredor":"México–Cuernavaca (95D)","tarifaAuto":159,"anio":2026},{"nombre":"Alpuyeca","alias":["Caseta Alpuyeca","Ing. Francisco Velasco Durán","Francisco Velasco Durán","Ing. Francisco Velazco Duran"],"corredor":"Cuernavaca–Acapulco (95D)","tarifaAuto":102,"anio":2026},{"nombre":"Paso Morelos","alias":["Caseta Paso Morelos","Plaza de cobro Paso Morelos"],"corredor":"Cuernavaca–Acapulco (95D)","tarifaAuto":213,"anio":2026},{"nombre":"Palo Blanco","alias":["Caseta Palo Blanco","Plaza de cobro Palo Blanco"],"corredor":"Cuernavaca–Acapulco (95D)","tarifaAuto":194,"anio":2026},{"nombre":"La Venta (Acapulco)","alias":["La Venta","Caseta La Venta","Plaza de cobro La Venta"],"corredor":"Cuernavaca–Acapulco (95D)","tarifaAuto":174,"anio":2026,"lat":16.87,"lon":-99.84},{"nombre":"La Pera","alias":["Caseta La Pera","La Pera A","La Pera B","Plaza de cobro La Pera"],"corredor":"La Pera–Cuautla (115D, circuito cerrado)","tarifaAuto":88,"anio":2026},{"nombre":"Iguala","alias":["Caseta Iguala","Plaza de cobro Iguala","Puente de Ixtla–Iguala"],"corredor":"Puente de Ixtla–Iguala (95D)","tarifaAuto":114,"anio":2026},{"nombre":"San Marcos","alias":["Caseta San Marcos","Plaza de cobro San Marcos"],"corredor":"México–Puebla (150D)","tarifaAuto":180,"anio":2026},{"nombre":"San Martín Texmelucan","alias":["San Martín","Caseta San Martín Texmelucan","Caseta San Martín","Plaza de cobro San Martín Texmelucan"],"corredor":"México–Puebla (150D)","tarifaAuto":55,"anio":2026},{"nombre":"Amozoc","alias":["Caseta Amozoc","Plaza de cobro Amozoc"],"corredor":"Puebla–Acatzingo (150D)","tarifaAuto":96,"anio":2026},{"nombre":"Esperanza","alias":["Caseta Esperanza","Plaza de cobro Esperanza"],"corredor":"Acatzingo–Ciudad Mendoza (150D)","tarifaAuto":181,"anio":2026},{"nombre":"Fortín","alias":["Caseta Fortín","Plaza de cobro Fortín","Fortin"],"corredor":"Ciudad Mendoza–Córdoba (150D)","tarifaAuto":44,"anio":2026},{"nombre":"Cuitláhuac","alias":["Caseta Cuitláhuac","Plaza de cobro Cuitláhuac","Cuitlahuac"],"corredor":"Córdoba–Veracruz (150D)","tarifaAuto":149,"anio":2026},{"nombre":"Paso del Toro","alias":["Caseta Paso del Toro","Plaza de cobro Paso del Toro"],"corredor":"Córdoba–Veracruz (150D)","tarifaAuto":139,"anio":2026},{"nombre":"Tehuacán","alias":["Caseta Tehuacán","Plaza de cobro Tehuacán","Tehuacan"],"corredor":"Cuacnopalan–Oaxaca (135D)","tarifaAuto":59,"anio":2026},{"nombre":"Miahuatlán","alias":["Caseta Miahuatlán","Plaza de cobro Miahuatlán","Miahuatlan"],"corredor":"Cuacnopalan–Oaxaca (135D)","tarifaAuto":43,"anio":2026},{"nombre":"Suchixtlahuaca","alias":["Caseta Suchixtlahuaca","Plaza de cobro Suchixtlahuaca"],"corredor":"Cuacnopalan–Oaxaca (135D)","tarifaAuto":101,"anio":2026},{"nombre":"Huitzo","alias":["Caseta Huitzo","Plaza de cobro Huitzo","Huitzo Directa"],"corredor":"Cuacnopalan–Oaxaca (135D)","tarifaAuto":116,"anio":2026},{"nombre":"Tepotzotlán","alias":["Caseta Tepotzotlán","Plaza de cobro Tepotzotlán","Tepotzotlan"],"corredor":"México–Querétaro (57D)","tarifaAuto":115,"anio":2026},{"nombre":"Palmillas","alias":["Caseta Palmillas","Plaza de cobro Palmillas"],"corredor":"México–Querétaro (57D)","tarifaAuto":115,"anio":2026},{"nombre":"Chichimequillas","alias":["Caseta Chichimequillas","Plaza de cobro Chichimequillas"],"corredor":"Libramiento Noreste de Querétaro (57D)","tarifaAuto":66,"anio":2026},{"nombre":"La Venta (México–Toluca)","alias":["La Venta","Caseta La Venta","Plaza de cobro La Venta","México–La Marquesa"],"corredor":"México–Toluca (15D)","tarifaAuto":120,"anio":2026,"lat":19.29,"lon":-99.34},{"nombre":"La Marquesa","alias":["Caseta La Marquesa","Marquesa","Marquesa T2","Lerma–La Marquesa","Peñapista","Plaza de cobro La Marquesa"],"corredor":"Lerma–La Marquesa (15D)","tarifaAuto":77,"anio":2026},{"nombre":"Xonacatlán","alias":["Caseta Xonacatlán","Plaza de cobro Xonacatlán","Xonacatlan"],"corredor":"Toluca–Atlacomulco","tarifaAuto":111,"anio":2026},{"nombre":"El Dorado","alias":["Caseta El Dorado","Plaza de cobro El Dorado"],"corredor":"Toluca–Atlacomulco","tarifaAuto":58,"anio":2026},{"nombre":"Toluca–Atlacomulco","alias":["Caseta Toluca-Atlacomulco","Caseta Toluca–Atlacomulco","Plaza de cobro Toluca–Atlacomulco"],"corredor":"Toluca–Atlacomulco","tarifaAuto":58,"anio":2026},{"nombre":"Ojo de Agua","alias":["Caseta Ojo de Agua","Plaza de cobro Ojo de Agua","No. 21 Ojo de Agua","Plaza No. 21"],"corredor":"México–Pachuca (85D)","tarifaAuto":73,"anio":2026},{"nombre":"Ecatepec–Pirámides","alias":["Caseta Ecatepec","Caseta Pirámides","Ecatepec-Piramides","Plaza de cobro Ecatepec"],"corredor":"Ecatepec–Pirámides","tarifaAuto":118,"anio":2026},{"nombre":"Peñón–Texcoco","alias":["Caseta Peñón-Texcoco","Caseta Peñón","Plaza de cobro Peñón-Texcoco","Penon-Texcoco"],"corredor":"Peñón–Texcoco","tarifaAuto":67,"anio":2026},{"nombre":"Atlacomulco (Atlacomulco–Maravatío)","alias":["Atlacomulco","Caseta Atlacomulco","Plaza de cobro Atlacomulco"],"corredor":"Atlacomulco–Maravatío (15D)","tarifaAuto":70,"anio":2026},{"nombre":"Contepec","alias":["Caseta Contepec","Plaza de cobro Contepec"],"corredor":"Atlacomulco–Maravatío (15D)","tarifaAuto":70,"anio":2026},{"nombre":"Zinapécuaro","alias":["Caseta Zinapécuaro","Plaza de cobro Zinapécuaro","Zinapecuaro"],"corredor":"Maravatío–Zapotlanejo (15D)","tarifaAuto":208,"anio":2026},{"nombre":"Panindícuaro","alias":["Caseta Panindícuaro","Plaza de cobro Panindícuaro","Panindicuaro"],"corredor":"Maravatío–Zapotlanejo (15D)","tarifaAuto":271,"anio":2026},{"nombre":"Ecuandureo","alias":["Caseta Ecuandureo","Plaza de cobro Ecuandureo"],"corredor":"Maravatío–Zapotlanejo (15D)","tarifaAuto":145,"anio":2026},{"nombre":"Ocotlán","alias":["Caseta Ocotlán","Plaza de cobro Ocotlán","Ocotlan"],"corredor":"Maravatío–Zapotlanejo (15D)","tarifaAuto":285,"anio":2026},{"nombre":"Arenal","alias":["El Arenal","Caseta Arenal","Caseta El Arenal","Plaza de cobro Arenal"],"corredor":"Guadalajara–Tepic (15D)","tarifaAuto":218,"anio":2026},{"nombre":"Plan de Barrancas","alias":["Caseta Plan de Barrancas","Plaza de cobro Plan de Barrancas"],"corredor":"Guadalajara–Tepic (15D)","tarifaAuto":326,"anio":2026},{"nombre":"Santa María del Oro","alias":["Caseta Santa María del Oro","Sta. Ma. del Oro","Santa Maria del Oro","Plaza de cobro Santa María del Oro"],"corredor":"Guadalajara–Tepic (15D)","tarifaAuto":191,"anio":2026},{"nombre":"Trapichillo","alias":["Caseta Trapichillo","Plaza de cobro Trapichillo"],"corredor":"Tepic–Mazatlán (15D)","tarifaAuto":154,"anio":2026},{"nombre":"Ruiz","alias":["Caseta Ruiz","Estación Ruiz","Caseta Estación Ruiz","Ruíz","Plaza de cobro Ruiz"],"corredor":"Tepic–Mazatlán (15D)","tarifaAuto":219,"anio":2026},{"nombre":"Acaponeta","alias":["Caseta Acaponeta","Plaza de cobro Acaponeta"],"corredor":"Tepic–Mazatlán (15D)","tarifaAuto":448,"anio":2026},{"nombre":"Rosario","alias":["El Rosario","Caseta Rosario","Caseta El Rosario","Plaza de cobro Rosario"],"corredor":"Tepic–Mazatlán (15D)","tarifaAuto":256,"anio":2026}];
+const TARIFAS_CASETAS = [{"nombre":"Tlalpan","alias":["Caseta Tlalpan","Caseta de Tlalpan","Plaza de cobro Tlalpan"],"corredor":"México–Cuernavaca (95D)","tarifaAuto":159,"anio":2026,"lat":19.2425,"lon":-99.1487},{"nombre":"Alpuyeca","lat":18.7225,"lon":-99.2601,"alias":["Caseta Alpuyeca","Ing. Francisco Velasco Durán","Francisco Velasco Durán","Ing. Francisco Velazco Duran"],"corredor":"Cuernavaca–Acapulco (95D)","tarifaAuto":102,"anio":2026},{"nombre":"Paso Morelos","lat":18.2314,"lon":-99.2154,"alias":["Caseta Paso Morelos","Plaza de cobro Paso Morelos"],"corredor":"Cuernavaca–Acapulco (95D)","tarifaAuto":213,"anio":2026},{"nombre":"Palo Blanco","lat":17.4238,"lon":-99.4669,"alias":["Caseta Palo Blanco","Plaza de cobro Palo Blanco"],"corredor":"Cuernavaca–Acapulco (95D)","tarifaAuto":194,"anio":2026},{"nombre":"La Venta (Acapulco)","alias":["La Venta","Caseta La Venta","Plaza de cobro La Venta"],"corredor":"Cuernavaca–Acapulco (95D)","tarifaAuto":174,"anio":2026,"lat":16.9284,"lon":-99.8019},{"nombre":"La Pera","alias":["Caseta La Pera","La Pera A","La Pera B","Plaza de cobro La Pera"],"corredor":"La Pera–Cuautla (115D, circuito cerrado)","tarifaAuto":88,"anio":2026},{"nombre":"Iguala","alias":["Caseta Iguala","Plaza de cobro Iguala","Puente de Ixtla–Iguala"],"corredor":"Puente de Ixtla–Iguala (95D)","tarifaAuto":114,"anio":2026},{"nombre":"San Marcos","alias":["Caseta San Marcos","Plaza de cobro San Marcos"],"corredor":"México–Puebla (150D)","tarifaAuto":180,"anio":2026,"lat":19.2964,"lon":-98.8707},{"nombre":"San Martín Texmelucan","alias":["San Martín","Caseta San Martín Texmelucan","Caseta San Martín","Plaza de cobro San Martín Texmelucan"],"corredor":"México–Puebla (150D)","tarifaAuto":55,"anio":2026,"lat":19.2715,"lon":-98.3976},{"nombre":"Amozoc","alias":["Caseta Amozoc","Plaza de cobro Amozoc"],"corredor":"Puebla–Acatzingo (150D)","tarifaAuto":96,"anio":2026,"lat":19.0521,"lon":-98.0384},{"nombre":"Esperanza","alias":["Caseta Esperanza","Plaza de cobro Esperanza"],"corredor":"Acatzingo–Ciudad Mendoza (150D)","tarifaAuto":181,"anio":2026,"lat":18.8708,"lon":-97.3859},{"nombre":"Fortín","alias":["Caseta Fortín","Plaza de cobro Fortín","Fortin"],"corredor":"Ciudad Mendoza–Córdoba (150D)","tarifaAuto":44,"anio":2026},{"nombre":"Cuitláhuac","alias":["Caseta Cuitláhuac","Plaza de cobro Cuitláhuac","Cuitlahuac"],"corredor":"Córdoba–Veracruz (150D)","tarifaAuto":149,"anio":2026,"lat":18.8394,"lon":-96.7469},{"nombre":"Paso del Toro","alias":["Caseta Paso del Toro","Plaza de cobro Paso del Toro"],"corredor":"Córdoba–Veracruz (150D)","tarifaAuto":139,"anio":2026},{"nombre":"Tehuacán","alias":["Caseta Tehuacán","Plaza de cobro Tehuacán","Tehuacan"],"corredor":"Cuacnopalan–Oaxaca (135D)","tarifaAuto":59,"anio":2026,"lat":18.4871,"lon":-97.4561},{"nombre":"Miahuatlán","alias":["Caseta Miahuatlán","Plaza de cobro Miahuatlán","Miahuatlan"],"corredor":"Cuacnopalan–Oaxaca (135D)","tarifaAuto":43,"anio":2026,"lat":18.2646,"lon":-97.3155},{"nombre":"Suchixtlahuaca","alias":["Caseta Suchixtlahuaca","Plaza de cobro Suchixtlahuaca"],"corredor":"Cuacnopalan–Oaxaca (135D)","tarifaAuto":101,"anio":2026,"lat":17.7259,"lon":-97.3529},{"nombre":"Huitzo","alias":["Caseta Huitzo","Plaza de cobro Huitzo","Huitzo Directa"],"corredor":"Cuacnopalan–Oaxaca (135D)","tarifaAuto":116,"anio":2026,"lat":17.2761,"lon":-96.9151},{"nombre":"Tepotzotlán","alias":["Caseta Tepotzotlán","Plaza de cobro Tepotzotlán","Tepotzotlan"],"corredor":"México–Querétaro (57D)","tarifaAuto":115,"anio":2026,"lat":19.7153,"lon":-99.2076},{"nombre":"Palmillas","alias":["Caseta Palmillas","Plaza de cobro Palmillas"],"corredor":"México–Querétaro (57D)","tarifaAuto":115,"anio":2026,"lat":20.2948,"lon":-99.9264},{"nombre":"Chichimequillas","alias":["Caseta Chichimequillas","Plaza de cobro Chichimequillas"],"corredor":"Libramiento Noreste de Querétaro (57D)","tarifaAuto":66,"anio":2026,"lat":20.7056,"lon":-100.3437},{"nombre":"La Venta (México–Toluca)","alias":["La Venta","Caseta La Venta","Plaza de cobro La Venta","México–La Marquesa"],"corredor":"México–Toluca (15D)","tarifaAuto":120,"anio":2026},{"nombre":"La Marquesa","alias":["Caseta La Marquesa","Marquesa","Marquesa T2","Lerma–La Marquesa","Peñapista","Plaza de cobro La Marquesa"],"corredor":"Lerma–La Marquesa (15D)","tarifaAuto":77,"anio":2026},{"nombre":"Xonacatlán","alias":["Caseta Xonacatlán","Plaza de cobro Xonacatlán","Xonacatlan"],"corredor":"Toluca–Atlacomulco","tarifaAuto":111,"anio":2026},{"nombre":"El Dorado","alias":["Caseta El Dorado","Plaza de cobro El Dorado"],"corredor":"Toluca–Atlacomulco","tarifaAuto":58,"anio":2026,"lat":19.4082,"lon":-99.716},{"nombre":"Toluca–Atlacomulco","alias":["Caseta Toluca-Atlacomulco","Caseta Toluca–Atlacomulco","Plaza de cobro Toluca–Atlacomulco"],"corredor":"Toluca–Atlacomulco","tarifaAuto":58,"anio":2026},{"nombre":"Ojo de Agua","alias":["Caseta Ojo de Agua","Plaza de cobro Ojo de Agua","No. 21 Ojo de Agua","Plaza No. 21"],"corredor":"México–Pachuca (85D)","tarifaAuto":73,"anio":2026,"lat":19.6188,"lon":-99.0295},{"nombre":"Ecatepec–Pirámides","alias":["Caseta Ecatepec","Caseta Pirámides","Ecatepec-Piramides","Plaza de cobro Ecatepec"],"corredor":"Ecatepec–Pirámides","tarifaAuto":118,"anio":2026},{"nombre":"Peñón–Texcoco","alias":["Caseta Peñón-Texcoco","Caseta Peñón","Plaza de cobro Peñón-Texcoco","Penon-Texcoco"],"corredor":"Peñón–Texcoco","tarifaAuto":67,"anio":2026,"lat":19.5029,"lon":-98.9127},{"nombre":"Atlacomulco (Atlacomulco–Maravatío)","alias":["Atlacomulco","Caseta Atlacomulco","Plaza de cobro Atlacomulco"],"corredor":"Atlacomulco–Maravatío (15D)","tarifaAuto":70,"anio":2026,"lat":19.8122,"lon":-99.8546},{"nombre":"Contepec","alias":["Caseta Contepec","Plaza de cobro Contepec"],"corredor":"Atlacomulco–Maravatío (15D)","tarifaAuto":70,"anio":2026,"lat":19.8761,"lon":-100.1823},{"nombre":"Zinapécuaro","alias":["Caseta Zinapécuaro","Plaza de cobro Zinapécuaro","Zinapecuaro"],"corredor":"Maravatío–Zapotlanejo (15D)","tarifaAuto":208,"anio":2026,"lat":19.9017,"lon":-100.7884},{"nombre":"Panindícuaro","alias":["Caseta Panindícuaro","Plaza de cobro Panindícuaro","Panindicuaro"],"corredor":"Maravatío–Zapotlanejo (15D)","tarifaAuto":271,"anio":2026,"lat":19.9722,"lon":-101.757},{"nombre":"Ecuandureo","alias":["Caseta Ecuandureo","Plaza de cobro Ecuandureo"],"corredor":"Maravatío–Zapotlanejo (15D)","tarifaAuto":145,"anio":2026,"lat":20.175,"lon":-102.1913},{"nombre":"Ocotlán","alias":["Caseta Ocotlán","Plaza de cobro Ocotlán","Ocotlan"],"corredor":"Maravatío–Zapotlanejo (15D)","tarifaAuto":285,"anio":2026,"lat":20.4059,"lon":-102.7391},{"nombre":"Arenal","alias":["El Arenal","Caseta Arenal","Caseta El Arenal","Plaza de cobro Arenal"],"corredor":"Guadalajara–Tepic (15D)","tarifaAuto":218,"anio":2026,"lat":20.7788,"lon":-103.6624},{"nombre":"Plan de Barrancas","alias":["Caseta Plan de Barrancas","Plaza de cobro Plan de Barrancas"],"corredor":"Guadalajara–Tepic (15D)","tarifaAuto":326,"anio":2026,"lat":20.9764,"lon":-104.1036},{"nombre":"Santa María del Oro","alias":["Caseta Santa María del Oro","Sta. Ma. del Oro","Santa Maria del Oro","Plaza de cobro Santa María del Oro"],"corredor":"Guadalajara–Tepic (15D)","tarifaAuto":191,"anio":2026},{"nombre":"Trapichillo","alias":["Caseta Trapichillo","Plaza de cobro Trapichillo"],"corredor":"Tepic–Mazatlán (15D)","tarifaAuto":154,"anio":2026,"lat":21.5718,"lon":-104.9875},{"nombre":"Ruiz","alias":["Caseta Ruiz","Estación Ruiz","Caseta Estación Ruiz","Ruíz","Plaza de cobro Ruiz"],"corredor":"Tepic–Mazatlán (15D)","tarifaAuto":219,"anio":2026,"lat":21.9524,"lon":-105.1185},{"nombre":"Acaponeta","alias":["Caseta Acaponeta","Plaza de cobro Acaponeta"],"corredor":"Tepic–Mazatlán (15D)","tarifaAuto":448,"anio":2026,"lat":22.454,"lon":-105.4218},{"nombre":"Rosario","alias":["El Rosario","Caseta Rosario","Caseta El Rosario","Plaza de cobro Rosario"],"corredor":"Tepic–Mazatlán (15D)","tarifaAuto":256,"anio":2026,"lat":22.9849,"lon":-105.8767}];
 function normName(s){ return String(s||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^a-z0-9 ]/g," ").replace(/\s+/g," ").trim(); }
 function matchTarifa(nombre, lat, lon){
   const n = normName(nombre);
@@ -519,7 +733,14 @@ function matchTarifa(nombre, lat, lon){
     const names = [t.nombre, ...(t.alias || [])].map(normName);
     return names.some(x => x && (n.includes(x) || x.includes(n)));
   });
-  if (!matches.length) return null;
+  if (!matches.length){
+    if (lat != null){
+      const near = TARIFAS_CASETAS.filter(t => t.lat != null && haversineKm({lat,lon}, t) < 3)
+        .sort((a,b) => haversineKm({lat,lon}, a) - haversineKm({lat,lon}, b));
+      if (near.length) return near[0];
+    }
+    return null;
+  }
   if (matches.length > 1 && lat != null){
     const withCoords = matches.filter(t => t.lat != null);
     if (withCoords.length){
@@ -580,15 +801,21 @@ async function googleTolls(){
   }
 }
 async function enrichTollLocations(tolls){
-  await Promise.all(tolls.map(async t => {
+  for (const t of tolls){
     const m = matchTarifa(t.nombre, t.lat, t.lon);
-    if (m){ t.tarifa = m.tarifaAuto; t.tarifaAnio = m.anio || ""; t.corredor = m.corredor || ""; }
-    try {
-      const r = await fetchJSON("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&addressdetails=1&lat=" + t.lat + "&lon=" + t.lon, {}, 0);
-      const a = r.address || {};
-      t.cercaDe = a.city || a.town || a.village || a.municipality || a.county || "";
-    } catch(e){ t.cercaDe = t.cercaDe || ""; }
-  }));
+    if (m){
+      t.tarifa = m.tarifaAuto; t.tarifaAnio = m.anio || ""; t.corredor = m.corredor || "";
+      if (/sin nombre/.test(t.nombre)) t.nombre = m.nombre;
+    }
+    if (!t.cercaDe){
+      try {
+        const r = await fetchJSON("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&addressdetails=1&lat=" + t.lat + "&lon=" + t.lon, {}, 0);
+        const a = r.address || {};
+        t.cercaDe = a.city || a.town || a.village || a.municipality || a.county || "";
+      } catch(e){ t.cercaDe = t.cercaDe || ""; }
+      await new Promise(res => setTimeout(res, 1100));
+    }
+  }
   applyTollSum(); save(); render();
 }
 function estimateTolls(tolls){
@@ -623,77 +850,6 @@ function sortPlaces(places){
   const rank = p => (p.wiki ? 0 : 1) + (p.prio === "imperdible" ? 0 : p.prio === "si" ? 1 : 2);
   places.sort((a,b) => (a.esEscala - b.esEscala) || rank(a) - rank(b) || haversineKm(S.destino, a) - haversineKm(S.destino, b));
   return places.slice(0, 60);
-}
-async function loadPlacesLive(){
-  if (!S.destino) return;
-  // Caché de 24 h: muestra al instante y refresca en segundo plano
-  try {
-    const cached = JSON.parse(localStorage.getItem(placesCacheKey()) || "null");
-    if (cached && Date.now() - cached.ts < 86400000 && cached.lugares && cached.lugares.length){
-      S.lugares = cached.lugares; S.casetasRuta = cached.casetasRuta || []; S.gasolineras = cached.gasolineras || [];
-      S.lugaresFuente = "guardados (actualizando en vivo…)";
-      save(); render();
-    }
-  } catch(e){}
-  banner("Buscando atracciones, escalas y casetas en vivo…");
-  try {
-    const samples = S.ruta ? sampleRoutePoints(S.ruta.geometry, 35).slice(0, 8) : [];
-    const tollSamples = S.ruta ? sampleRoutePoints(S.ruta.geometry, 15).slice(0, 14) : [];
-    const prevMontos = {};
-    S.casetasRuta.forEach(c => { prevMontos[c.lat.toFixed(3) + "|" + c.lon.toFixed(3)] = c.monto || 0; });
-    // Todo en paralelo: destino, escalas y casetas a la vez
-    const destPromise = overpass(S.destino.lat, S.destino.lon, 10000, ["atracciones","comida"]);
-    const samplePromises = samples.map(pt => overpass(pt.lat, pt.lon, 6000, ["servicios","atracciones"]).then(near => ({ pt, near })).catch(() => null));
-    const tollPromises = tollSamples.map((pt, idx) => overpass(pt.lat, pt.lon, 3000, ["casetas"]).then(near => ({ idx, near })).catch(() => null));
-    // Progresivo: los lugares del destino se muestran en cuanto llegan
-    const destPlaces = await destPromise;
-    let places = destPlaces.filter(p => p.nombre).map(classifyPlace);
-    S.lugares = sortPlaces(places);
-    S.lugaresFuente = "en vivo (OpenStreetMap)";
-    save(); banner("Lugares del destino listos (" + S.lugares.length + "). Buscando escalas y casetas en tu ruta…", "ok"); render();
-    const [sampleResults, tollResults] = await Promise.all([Promise.all(samplePromises), Promise.all(tollPromises)]);
-    const fuels = [];
-    sampleResults.filter(Boolean).forEach(({ pt, near }) => near.forEach(p => {
-      const t = p.tags || {};
-      if (t.amenity === "fuel"){ fuels.push({ nombre: p.nombre || "Gasolinera", lat: p.lat, lon: p.lon }); return; }
-      if (p.nombre){
-        const c = classifyPlace(p); c.esEscala = true;
-        c.desvioKm = Math.round(haversineKm(pt, p) * 10) / 10;
-        places.push(c);
-      }
-    }));
-    // Casetas: en orden de la ruta, sin duplicados cercanos, con su monto guardado
-    const rawTolls = [];
-    tollResults.filter(Boolean).forEach(({ idx, near }) => near.forEach(p => {
-      if ((p.tags || {}).barrier === "toll_booth") rawTolls.push({ nombre: p.nombre || "Caseta", lat: p.lat, lon: p.lon, idx });
-    }));
-    rawTolls.sort((a,b) => a.idx - b.idx);
-    const tolls = [];
-    rawTolls.forEach(t => {
-      if (!tolls.some(x => haversineKm(x, t) < 1.5))
-        tolls.push({ nombre: t.nombre, lat: t.lat, lon: t.lon, monto: prevMontos[t.lat.toFixed(3) + "|" + t.lon.toFixed(3)] || 0 });
-    });
-    S.lugares = sortPlaces(places);
-    S.casetasRuta = estimateTolls(tolls); S.gasolineras = fuels.slice(0, 20);
-    applyTollSum();
-    S.lugaresFuente = "en vivo (OpenStreetMap)";
-    try { localStorage.setItem(placesCacheKey(), JSON.stringify({ ts: Date.now(), lugares: S.lugares, casetasRuta: S.casetasRuta, gasolineras: S.gasolineras })); } catch(e){}
-    save(); banner("Listo: " + S.lugares.length + " lugares y " + tolls.length + " caseta(s) en tu ruta. Agrégalos desde el mapa.", "ok"); render();
-    enrichTollLocations(S.casetasRuta);
-    enrichWikipedia();
-  } catch(e){
-    // Respaldo curado mínimo, solo sin conexión y con aviso visible
-    const key = S.destino.nombre.toLowerCase().includes("taxco") ? "taxco" : null;
-    if (key){
-      S.lugares = FALLBACK[key].map((p,i) => ({ id:"fb"+i, nombre:p.nombre, lat:p.lat, lon:p.lon, cat:p.cat, mins:p.mins, costo:p.costo, hora:p.hora, prio: i<2?"imperdible":"si", wiki:"", horario:"", desc:p.desc, foto:"", esEscala:false, desvioKm:0 }));
-      S.lugaresFuente = "respaldo sin conexión";
-      banner("Sin conexión con los lugares en vivo. Mostrando lugares guardados de respaldo para Taxco; con internet se actualizan solos.", "err");
-    } else {
-      S.lugares = []; S.lugaresFuente = "sin conexión";
-      banner("Sin conexión con los lugares en vivo. Revisa tu internet y toca «Calcular ruta y lugares» otra vez.", "err");
-    }
-    save(); render();
-  }
 }
 async function enrichWikipedia(){
   const targets = S.lugares.filter(p => p.wiki && !p.desc).slice(0, 12);
@@ -869,6 +1025,28 @@ function bindMapa(){
 }
 
 /* ============ Pestaña Presupuesto ============ */
+
+function hotelCardHtml(){
+  const noches = Math.max(0, S.dias - 1);
+  const costo = Number(S.hotelCostoNoche) > 0 ? Number(S.hotelCostoNoche) : hotelCostoDefault();
+  return `<section class="card blue"><h2 class="sec">🏨 Hotel donde me quedaré</h2>
+    ${placeField("inHotel","Busca tu hotel (si ya sabes a dónde irás)","hotel")}
+    ${S.hotel ? `<div class="grid2" style="margin-top:8px">
+      <div><label class="lbl" for="hotelCosto">Costo aprox. por noche $</label>
+      <input class="inp" id="hotelCosto" type="number" min="0" step="10" value="${costo}"></div>
+      <div><label class="lbl">Total hospedaje aprox.</label>
+      <p style="margin:10px 0 0"><strong>${money(costo * noches)}</strong> <span class="mut">(${noches} noche(s) × ${money(costo)} aprox.)</span></p></div>
+    </div>
+    <p class="mut">El presupuesto usa este hotel: ${esc(S.hotel.nombre)} a ${money(costo)} aprox. por noche. Es un aproximado editable: pon el precio real de tu reserva cuando lo tengas. <button class="del" type="button" id="btnQuitarHotel">Quitar hotel</button></p>`
+    : `<p class="mut">Si ya tienes hotel, búscalo aquí y el hospedaje se calcula con su costo por noche. Si no, elige uno de los recomendados cerca de tu destino o deja el estimado por nivel (${money(hotelCostoDefault())} aprox. por noche).</p>`}
+    ${S.hotelesCerca && S.hotelesCerca.length ? `<h3 class="sec" style="margin:14px 0 6px">⭐ Hoteles recomendados cerca de ${esc(S.destino ? S.destino.nombre : "tu destino")}</h3>
+    <p class="mut" style="margin:0 0 6px">En vivo desde OpenStreetMap. El costo por noche es un aproximado según tu nivel de presupuesto, editable: no es el precio real del hotel.</p>
+    ${S.hotelesCerca.map((h,i) => `<div class="row"><span><strong>${esc(h.nombre)}</strong><br><small class="mut">a ${h.distKm} km aprox. del destino · ${money(h.costoNoche)} aprox./noche</small></span>
+      <span style="display:flex;gap:6px;align-items:center"><input class="inp" data-hotelcosto="${i}" type="number" min="0" step="10" value="${h.costoNoche}" style="width:92px" aria-label="Costo aprox. por noche de ${esc(h.nombre)}">
+      <button class="btn small ${S.hotel && S.hotel.nombre === h.nombre ? "" : "primary"}" type="button" data-usehotel="${i}">${S.hotel && S.hotel.nombre === h.nombre ? "✓ Es tu hotel" : "Usar este"}</button></span></div>`).join("")}`
+    : (S.destino ? `<p class="mut">Los hoteles recomendados cerca aparecen al calcular tu ruta (pestaña Viaje → «Calcular ruta y lugares»).</p>` : `<p class="mut">Elige tu destino en Viaje para ver hoteles recomendados cerca.</p>`)}
+  </section>`;
+}
 function viewPresupuesto(){
   const b = budget();
   const personas = S.modo === "solo" ? 1 : S.personas.length;
@@ -911,7 +1089,10 @@ function viewPresupuesto(){
   </section>
   ${sec("transporte","🚗 Transporte (gasolina + casetas)", b.transporte,
     `${b.kmTotales.toFixed(0)} km totales ÷ ${b.rendEf.toFixed(1)} km/L = ${b.litros.toFixed(1)} L × ${money(S.precioLitro)} = ${money(b.gasolina)} de gasolina + ${money(b.casetas)} de casetas (${S.idaYVuelta?"ida y vuelta":"solo ida"}).`)}
-  ${sec("hospedaje","🛏️ Hospedaje", b.hospedaje, `${Math.max(0,S.dias-1)} noche(s) para el grupo, nivel ${LEVELS[S.nivel].nombre}. Edita el monto si ya tienes hotel.`)}
+  ${hotelCardHtml()}
+  ${sec("hospedaje","🛏️ Hospedaje", b.hospedaje, S.hotel && Number(S.hotelCostoNoche) > 0 && S.overrides.hospedaje == null
+    ? `${esc(S.hotel.nombre)}: ${money(S.hotelCostoNoche)} aprox. por noche × ${Math.max(0,S.dias-1)} noche(s). Ajusta el costo por noche en la tarjeta del hotel.`
+    : `${Math.max(0,S.dias-1)} noche(s) para el grupo, nivel ${LEVELS[S.nivel].nombre} (${money(hotelCostoDefault())} aprox./noche). Pon tu hotel arriba o edita el monto.`)}
   ${sec("comida","🍽️ Comida", b.comidaPP*personas, `${money(b.comidaPP)} por persona en ${S.dias} día(s).`)}
   ${sec("diversion","🎟️ Diversión y entradas", b.diversionPP*personas, `${money(b.diversionPP)} por persona en todo el viaje (entradas, tours, antojos).`)}
   ${sec("extras","🎁 Extras", b.extras, "Souvenirs, estacionamientos, propinas u otros gastos que quieras sumar.")}
@@ -959,6 +1140,21 @@ function miDineroHtml(b, personas){
   </section>`;
 }
 function bindPresupuesto(){
+  bindSearch("inHotel","hotel");
+  const hc = $("#hotelCosto");
+  if (hc) hc.addEventListener("change", () => { S.hotelCostoNoche = Number(hc.value) || 0; save(); render(); });
+  const qh = $("#btnQuitarHotel");
+  if (qh) qh.onclick = () => { S.hotel = null; S.hotelTxt = ""; S.hotelCostoNoche = 0; save(); banner("Hotel quitado: el hospedaje vuelve al estimado por nivel.", "ok"); render(); };
+  document.querySelectorAll("[data-hotelcosto]").forEach(inp => inp.addEventListener("change", () => {
+    const h = S.hotelesCerca[Number(inp.dataset.hotelcosto)]; if (!h) return;
+    h.costoNoche = Number(inp.value) || hotelCostoDefault(); save(); render();
+  }));
+  document.querySelectorAll("[data-usehotel]").forEach(b => b.onclick = () => {
+    const h = S.hotelesCerca[Number(b.dataset.usehotel)]; if (!h) return;
+    S.hotel = { nombre: h.nombre, completo: h.nombre, lat: h.lat, lon: h.lon };
+    S.hotelTxt = h.nombre; S.hotelCostoNoche = h.costoNoche || hotelCostoDefault();
+    save(); banner("Hotel elegido: " + h.nombre + " a " + money(S.hotelCostoNoche) + " aprox. por noche. Ya está en tu presupuesto.", "ok"); render();
+  });
   document.querySelectorAll("[data-presvista]").forEach(b => b.onclick = () => { S.presVista = b.dataset.presvista; save(); render(); });
   document.querySelectorAll("[data-mipersona]").forEach(b => b.onclick = () => { S.miPersona = b.dataset.mipersona; save(); render(); });
   document.querySelectorAll("[data-split]").forEach(b => b.onclick = () => {
